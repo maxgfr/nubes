@@ -127,8 +127,10 @@ A folder can be encrypted end to end when it is created: `nubes init <name>
 files end to end" when naming the folder in the web app. Each file is stored
 as `<name>.pqbox`, a sealed box of [pqbox](https://github.com/maxgfr/pqbox)
 with its default suite `pqbox-max`: post-quantum hybrid encryption
-(ML-KEM-1024 + ECDH P-384, then XChaCha20-Poly1305), so ciphertexts recorded
-today stay closed to a future quantum computer. The folder's key is in the
+(ML-KEM-1024 + ECDH P-384 key exchange, then XChaCha20-Poly1305): reading a
+file takes breaking both halves, and against a future quantum computer the
+contents rest on ML-KEM-1024. nubes signs nothing: the hybrid covers the
+contents only, not the transport (TLS to GitHub) or git's ids. The folder's key is in the
 repository (copied into each new repository of the folder: one passphrase
 for all of them), locked by your passphrase (Argon2id), which each device
 asks for once.

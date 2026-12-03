@@ -19,9 +19,9 @@
 - **Encrypted folders** (`nubes init owner/repo --encrypt`, or "Encrypt the
   files end to end" in the web app) store each file's content as a sealed box
   of [pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`: a fresh
-  hybrid key encapsulation per file (ML-KEM-1024 + ECDH P-384, so breaking it
-  takes breaking both, a quantum computer included), HKDF-SHA-256, then
-  XChaCha20-Poly1305. GitHub then sees the file names, sizes, dates and
+  hybrid key encapsulation per file (ML-KEM-1024 + ECDH P-384: breaking it
+  takes breaking both, and against a quantum computer it rests on
+  ML-KEM-1024), HKDF-SHA-256, then XChaCha20-Poly1305. GitHub then sees the file names, sizes, dates and
   commit messages, not the contents. All of nubes' cryptography goes through
   pqbox (the Rust crate in the CLI and, for the passphrase, in the web app's
   engine; the npm package in the browser); randomness comes from the
