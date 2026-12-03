@@ -106,7 +106,7 @@ const keyName = (l: Link) => `${KEY_PREFIX}${l.repo}#${l.branch}#${l.prefix}`;
 /**
  * The key of an encrypted folder, kept like the token: in localStorage when
  * the user stays signed in, else for this tab only. (The key, not the
- * passphrase: the passphrase may be used elsewhere, and scrypt runs once.)
+ * passphrase: the passphrase may be used elsewhere, and Argon2id runs once.)
  */
 export function loadKey(l: Link): string | null {
   return storage("local")?.getItem(keyName(l)) ?? storage("session")?.getItem(keyName(l)) ?? null;

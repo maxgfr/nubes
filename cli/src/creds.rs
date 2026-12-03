@@ -125,11 +125,12 @@ pub fn load_key(repo: &str, prefix: &str) -> Result<Option<String>> {
 }
 
 pub fn store_key(repo: &str, prefix: &str, secret: &str) -> Result<()> {
-    if !secret
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    if secret.is_empty()
+        || !secret
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        bail!("that does not look like an age key");
+        bail!("that does not look like a nubes key");
     }
     let account = key_account(repo, prefix);
     let p = key_file(&account).context("no HOME to store the key in")?;

@@ -302,7 +302,7 @@ export class Pool {
     return c;
   }
 
-  /** Where a file is stored in its repository (`.age` added in an encrypted folder). */
+  /** Where a file is stored in its repository (`.pqbox` added in an encrypted folder). */
   storedPath(path: string): string {
     return (this.members[0] as Remote).storedPath(path);
   }

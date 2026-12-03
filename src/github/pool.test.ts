@@ -117,9 +117,9 @@ describe("pool", () => {
     await write(p, { "secret.txt": "one" });
     fake.setSize("octo/box-1", 2 * 1024 ** 3);
     await write(p, { "more.txt": "two" });
-    const key1 = fake.files("octo/box-1")[".nubes/key.age"];
-    expect(fake.files("octo/box-2")[".nubes/key.age"]).toBe(key1 as string);
-    expect(fake.files("octo/box-2")["more.txt.age"]).not.toContain("two");
+    const key1 = fake.files("octo/box-1")[".nubes/key.json"];
+    expect(fake.files("octo/box-2")[".nubes/key.json"]).toBe(key1 as string);
+    expect(fake.files("octo/box-2")["more.txt.pqbox"]).not.toContain("two");
 
     const other = pool();
     const s = await other.state();

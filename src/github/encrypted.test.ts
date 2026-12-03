@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakeGitHub } from "../../test/fake-github";
-import { newCipher } from "../crypto";
+import { cipherFor, lockKey, newCipher, unlockKey, wrapKey } from "../crypto";
 import { gitBlobSha, loadEngineSync, MAX_BLOB, MAX_ENCRYPTED_BLOB } from "../engine";
 import { GitHub } from "./client";
 import { LockedError, Remote } from "./repo";
@@ -44,7 +44,7 @@ async function write(r: Remote, files: Record<string, string | null>) {
 }
 
 describe("encrypted folder", () => {
-  test("files are stored as <path>.age with a manifest; the state shows plain paths and ids", async () => {
+  test("files are stored as <path>.pqbox with a manifest; the state shows plain paths and ids", async () => {
     const { fake, remote } = setup();
     const a = remote();
     await a.initEncryption(PASS);
@@ -52,19 +52,23 @@ describe("encrypted folder", () => {
 
     const stored = fake.files("octo/files");
     expect(Object.keys(stored).sort()).toEqual([
-      ".nubes/key.age",
+      ".nubes/key.json",
       ".nubes/manifest.json",
       ".nubes/meta.json",
-      "b.txt.age",
-      "notes/secret.md.age",
+      "b.txt.pqbox",
+      "notes/secret.md.pqbox",
     ]);
     // GitHub sees neither the content nor the key.
-    expect(stored["notes/secret.md.age"]).not.toContain("the plan");
-    expect(stored[".nubes/key.age"]).not.toContain("AGE-SECRET-KEY");
-    expect(JSON.parse(stored[".nubes/meta.json"] as string)).toMatchObject({
-      version: 2,
-      mode: "age",
+    expect(stored["notes/secret.md.pqbox"]).not.toContain("the plan");
+    const keyFile = JSON.parse(stored[".nubes/key.json"] as string);
+    expect(keyFile).toMatchObject({
+      format: "nubes-key",
+      version: 1,
     });
+    expect(stored[".nubes/key.json"]).not.toContain(JSON.parse(a.cipher?.secret ?? "{}").secretKey);
+    const meta = JSON.parse(stored[".nubes/meta.json"] as string);
+    expect(meta).toMatchObject({ version: 4, mode: "pqbox", suite: "pqbox-max" });
+    expect(meta.publicKey).toBe(a.cipher?.publicKey);
     const manifest = JSON.parse(stored[".nubes/manifest.json"] as string);
     expect(manifest.files["b.txt"]).toMatchObject({ plainSha: gitBlobSha(bytes("B")), size: 1 });
 
@@ -110,7 +114,7 @@ describe("encrypted folder", () => {
     }, "move");
     // Only the new manifest was uploaded.
     expect(blobs()).toBe(before + 1);
-    expect(Object.keys(fake.files("octo/files"))).toContain("moved/a.txt.age");
+    expect(Object.keys(fake.files("octo/files"))).toContain("moved/a.txt.pqbox");
     await write(a, { "moved/a.txt": null });
     const s = await a.state();
     expect(s.files.size).toBe(0);
@@ -145,13 +149,112 @@ describe("encrypted folder", () => {
   });
 });
 
+describe("pqbox", () => {
+  test("round trip; a wrong key or an altered file is refused", async () => {
+    const c = await newCipher();
+    const data = bytes("hello, encrypted world");
+    const sealed = await c.encrypt(data);
+    expect(text(sealed)).not.toContain("hello");
+    expect(sealed).not.toEqual(await c.encrypt(data));
+    expect(text(await c.decrypt(sealed))).toBe("hello, encrypted world");
+    // The kept form gives the same key back.
+    const back = await cipherFor(c.secret);
+    expect(back.publicKey).toBe(c.publicKey);
+    expect(text(await back.decrypt(sealed))).toBe("hello, encrypted world");
+
+    const other = await newCipher();
+    await expect(other.decrypt(sealed)).rejects.toThrow("cannot be decrypted");
+    for (const i of [0, 5, sealed.length >> 1, sealed.length - 1]) {
+      const bad = sealed.slice();
+      bad[i] = (bad[i] as number) ^ 1;
+      await expect(c.decrypt(bad)).rejects.toThrow("cannot be decrypted");
+    }
+    await expect(c.decrypt(sealed.subarray(0, sealed.length - 1))).rejects.toThrow();
+    // Halves of two different key pairs are refused.
+    const mixed = JSON.stringify({
+      secretKey: JSON.parse(c.secret).secretKey,
+      publicKey: other.publicKey,
+    });
+    await expect(cipherFor(mixed)).rejects.toThrow("Invalid folder key");
+    await expect(cipherFor("AGE-SECRET-KEY-1")).rejects.toThrow("Invalid folder key");
+  });
+
+  test("key.json: the passphrase opens it; a wrong one, or any change, is refused", async () => {
+    const c = await newCipher();
+    const file = await lockKey(c, PASS);
+    expect((await unlockKey(file, PASS)).secret).toBe(c.secret);
+    await expect(unlockKey(file, "wrong")).rejects.toThrow("Wrong passphrase");
+    const edit = (f: (k: { version: number; salt: string; key: string }) => void) => {
+      const k = JSON.parse(text(file));
+      f(k);
+      return bytes(JSON.stringify(k));
+    };
+    const salt = edit((k) => {
+      k.salt = btoa("\0".repeat(16));
+    });
+    await expect(unlockKey(salt, PASS)).rejects.toThrow("Wrong passphrase");
+    const tampered = edit((k) => {
+      k.key = `${k.key.slice(0, -4)}AAA=`;
+    });
+    await expect(unlockKey(tampered, PASS)).rejects.toThrow("Wrong passphrase");
+    // A salt pqbox refuses (under 16 bytes), another version, not JSON.
+    const short = edit((k) => {
+      k.salt = btoa("\0".repeat(8));
+    });
+    await expect(unlockKey(short, PASS)).rejects.toThrow();
+    const v2 = edit((k) => {
+      k.version = 2;
+    });
+    await expect(unlockKey(v2, PASS)).rejects.toThrow("Unsupported");
+    await expect(unlockKey(bytes("not json"), PASS)).rejects.toThrow("Invalid");
+  });
+
+  test("the passphrase key is the CLI's (cli/src/crypt.rs known answer)", async () => {
+    const k = await wrapKey("correct horse battery staple", new Uint8Array(16).fill(7));
+    expect(Buffer.from(k).toString("hex")).toBe(
+      "3c4a017a245e59722053c68e57a8bc01cefbd4590165aec1d7a08caedf8f5b6a",
+    );
+  });
+});
+
+describe("compatibility", () => {
+  const fixture = (name: string) =>
+    new Uint8Array(readFileSync(join(import.meta.dir, "../../test/fixtures/encrypted-v1", name)));
+
+  test("the frozen version 1 folder still opens (test/fixtures/encrypted-v1)", async () => {
+    const c = await unlockKey(fixture("key.json"), PASS);
+    expect(text(await c.decrypt(fixture("hello.txt.pqbox")))).toBe(
+      "hello from nubes key file version 1\n",
+    );
+  });
+
+  test("a folder encrypted with age (format version 2) is refused with a clear message", async () => {
+    const { fake, remote } = setup();
+    fake.push("octo/files", {
+      ".nubes/meta.json": '{"format":"nubes","version":2,"mode":"age"}',
+      ".nubes/key.age": "age-encryption.org/v1",
+      "a.txt.age": "age-encryption.org/v1",
+    });
+    await expect(remote().state()).rejects.toThrow("encrypted with age by an older nubes");
+  });
+
+  test("a manifest of another version is refused", async () => {
+    const { fake, remote } = setup();
+    const a = remote();
+    await a.initEncryption(PASS);
+    await write(a, { "x.txt": "x" });
+    fake.push("octo/files", { ".nubes/manifest.json": '{"version":2,"files":{}}' });
+    await expect(remote().state()).rejects.toThrow("Unsupported .nubes/manifest.json");
+  });
+});
+
 describe("encrypted size", () => {
-  test("sealing stays within the bound behind MAX_ENCRYPTED_BLOB (sealed_size_max in nubes-core)", async () => {
-    const { cipher } = await newCipher();
-    const bound = (n: number) => n + 1024 + 16 + 16 * (Math.floor(n / 65536) + 1);
+  test("a sealed file is the plain size plus a fixed overhead (SEALED_OVERHEAD in nubes-core)", async () => {
+    const cipher = await newCipher();
+    const bound = (n: number) => n + 1711;
     for (const n of [0, 1, 65535, 65536, 65537, 3 * 65536 + 5]) {
       const sealed = await cipher.encrypt(new Uint8Array(n).fill(7));
-      expect(sealed.length).toBeLessThanOrEqual(bound(n));
+      expect(sealed.length).toBe(bound(n));
     }
     expect(bound(MAX_ENCRYPTED_BLOB)).toBeLessThanOrEqual(MAX_BLOB);
   });
