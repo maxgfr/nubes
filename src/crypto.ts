@@ -3,11 +3,11 @@
  * the CLI does it (cli/src/crypt.rs), with pqbox and its default suite
  * `pqbox-max`: one KEM key pair per folder (ML-KEM-1024 + ECDH P-384), each
  * file a pqbox sealed box to its public key. The key pair is kept in the
- * repository as `.nubes/key.json`, locked by the passphrase: Argon2id then
- * HKDF-SHA-256 (the engine's `passphraseKey`, the CLI's very code), then
- * XChaCha20-Poly1305. pqbox loads only for an encrypted folder.
+ * repository as `.nubes/key.json`, locked by the passphrase: Argon2id
+ * (pqbox's `passwordDeriveKey`, costs fixed by the key file's version), then
+ * HKDF-SHA-256, then XChaCha20-Poly1305. pqbox loads only for an encrypted
+ * folder.
  */
-import { loadEngine, passphraseKey } from "./engine";
 
 /** What encrypts and decrypts a folder's files. */
 export interface Cipher {
@@ -23,7 +23,8 @@ export interface Cipher {
 interface KeyFile {
   format: "nubes-key";
   version: 1;
-  kdf: { name: "argon2id"; m: number; t: number; p: number; salt: string };
+  /** Argon2id salt, base64 (16 bytes). */
+  salt: string;
   /** pqbox AEAD ciphertext (XChaCha20-Poly1305) of {@link KeyPair} as JSON, base64. */
   key: string;
 }
@@ -34,11 +35,15 @@ interface KeyPair {
   publicKey: string;
 }
 
-/** Argon2id costs of a new key file: pqbox's defaults (64 MiB, 3 passes, 1 lane). */
-const COSTS = { m: 64 * 1024, t: 3, p: 1 } as const;
-const SALT_LEN = 16;
-/** Associated data of the locked key in `key.json` (as the CLI). */
-const KEY_AAD = new TextEncoder().encode("nubes/v1/key.json");
+/**
+ * Argon2id costs of key file version 1 (pqbox's defaults: 64 MiB, 3 passes,
+ * 1 lane). Part of the format: a new version, never a field in the file.
+ */
+const KEY_V1_COSTS = { mCost: 64 * 1024, tCost: 3, pCost: 1 } as const;
+/** HKDF-SHA-256 `info` of the key that locks the key pair (as the CLI). */
+const WRAP_INFO = new TextEncoder().encode("nubes/v1/folder-key");
+/** Associated data of the locked key pair (as the CLI). */
+const KEY_AAD = new TextEncoder().encode("nubes/v1/key-file");
 
 const lib = () => import("pqbox");
 
@@ -101,22 +106,31 @@ export async function newCipher(): Promise<Cipher> {
   return cipherOf(secretKey, publicKey);
 }
 
-async function wrapKey(passphrase: string, salt: Uint8Array, kdf: KeyFile["kdf"]) {
-  await loadEngine();
-  return passphraseKey(passphrase, salt, kdf.m, kdf.t, kdf.p);
+/**
+ * The key that locks a folder's key pair (key file version 1):
+ * HKDF-SHA-256(Argon2id(passphrase, salt), info = `nubes/v1/folder-key`).
+ */
+export async function wrapKey(passphrase: string, salt: Uint8Array): Promise<Uint8Array> {
+  const pq = await lib();
+  const k = pq.passwordDeriveKey(passphrase, salt, { ...KEY_V1_COSTS, length: 32 });
+  return pq.hkdfSha256(k, { info: WRAP_INFO, length: 32 });
 }
 
 /** `key.json`: the key pair, locked with the passphrase. */
 export async function lockKey(c: Cipher, passphrase: string): Promise<Uint8Array> {
   const pq = await lib();
-  const salt = crypto.getRandomValues(new Uint8Array(SALT_LEN));
-  const kdf = { name: "argon2id" as const, ...COSTS, salt: toBase64(salt) };
-  const wrap = await wrapKey(passphrase, salt, kdf);
+  const salt = pq.passwordGenerateSalt();
+  const wrap = await wrapKey(passphrase, salt);
   const locked = pq.encrypt(wrap, new TextEncoder().encode(c.secret), {
     aad: KEY_AAD,
     algorithm: "xchacha20poly1305",
   });
-  const file: KeyFile = { format: "nubes-key", version: 1, kdf, key: toBase64(locked) };
+  const file: KeyFile = {
+    format: "nubes-key",
+    version: 1,
+    salt: toBase64(salt),
+    key: toBase64(locked),
+  };
   return new TextEncoder().encode(`${JSON.stringify(file, null, 2)}\n`);
 }
 
@@ -129,9 +143,17 @@ export async function unlockKey(keyFile: Uint8Array, passphrase: string): Promis
   } catch {
     throw new Error("Invalid .nubes/key.json.");
   }
-  if (file.format !== "nubes-key" || file.version !== 1 || file.kdf?.name !== "argon2id")
-    throw new Error("Unsupported .nubes/key.json.");
-  const wrap = await wrapKey(passphrase, fromBase64(file.kdf.salt), file.kdf);
+  if (file?.format !== "nubes-key" || file.version !== 1)
+    throw new Error(
+      "Unsupported .nubes/key.json: this folder was encrypted by another version of nubes.",
+    );
+  let salt: Uint8Array;
+  try {
+    salt = fromBase64(file.salt);
+  } catch {
+    throw new Error("Invalid .nubes/key.json.");
+  }
+  const wrap = await wrapKey(passphrase, salt);
   let pair: KeyPair;
   try {
     pair = JSON.parse(

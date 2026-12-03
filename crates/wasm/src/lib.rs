@@ -112,19 +112,3 @@ pub fn warn_blob_size() -> f64 {
 pub fn format_version() -> u32 {
     nubes_core::FORMAT_VERSION
 }
-
-/// The key that locks an encrypted folder's key: Argon2id then HKDF-SHA-256
-/// through pqbox (`nubes_core::passphrase`), the same code as the CLI.
-#[wasm_bindgen(js_name = passphraseKey)]
-pub fn passphrase_key(
-    passphrase: &str,
-    salt: &[u8],
-    m: u32,
-    t: u32,
-    p: u32,
-) -> Result<Vec<u8>, JsError> {
-    let costs = nubes_core::passphrase::Costs { m, t, p };
-    nubes_core::passphrase::passphrase_key(passphrase.as_bytes(), salt, costs)
-        .map(|k| k.to_vec())
-        .map_err(|e| JsError::new(&e))
-}

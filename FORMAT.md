@@ -43,18 +43,17 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
 - **Key file.** `key.json` is
 
   ```
-  { "format": "nubes-key", "version": 1,
-    "kdf": { "name": "argon2id", "m": 65536, "t": 3, "p": 1, "salt": "<base64, 16 bytes>" },
-    "key": "<base64>" }
+  { "format": "nubes-key", "version": 1, "salt": "<base64, 16 bytes>", "key": "<base64>" }
   ```
 
   `key` is a pqbox AEAD ciphertext (XChaCha20-Poly1305, associated data
-  `nubes/v1/key.json`) of `{ "secretKey": "<base64>", "publicKey": "<base64>" }`
+  `nubes/v1/key-file`) of `{ "secretKey": "<base64>", "publicKey": "<base64>" }`
   (the pqbox KEM key pair), under the key
-  `HKDF-SHA-256(Argon2id(passphrase, salt, m KiB, t passes, p lanes), info = "nubes/v1/folder-key")`
-  (`crates/core/src/passphrase.rs`, which the CLI runs natively and the web
-  app through WebAssembly). Costs above 256 MiB, 10 passes or 8 lanes are
-  refused before any work.
+  `HKDF-SHA-256(Argon2id(passphrase, salt), info = "nubes/v1/folder-key")`.
+  Argon2id is pqbox's `password::derive_key` (`passwordDeriveKey` in the web
+  app) with the costs of key file version 1: 64 MiB, 3 passes, 1 lane. The
+  costs belong to the version and are never read from the file: other costs
+  mean a new version. A `key.json` of another format or version is refused.
 - Only the contents are encrypted: paths, sizes and dates stay visible.
 - `plainSha` is the git blob id of the plain content. The engine compares
   these ids, as in a plain folder; the planner does not change.
@@ -68,7 +67,10 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
   the macOS Keychain or a 0600 file next to its credentials (base64url), the
   web app like its token (localStorage when signed in to stay, else the tab's
   session), with the public key.
-- Version 2 (age, X25519) is no longer read.
+- `manifest.json` of another version than 1 is refused.
+- Version 2 (age, X25519) is no longer read: a folder that holds
+  `.nubes/key.age` and no `key.json` is refused with a message, never taken
+  for a plain folder.
 
 ## Pools (version 3)
 

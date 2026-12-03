@@ -5,7 +5,9 @@
 //! One KEM key pair per encrypted folder (ML-KEM-1024 + ECDH P-384); each
 //! file is a pqbox sealed box to its public key. The key pair is stored in
 //! the repository as `<folder>/.nubes/key.json`, locked by the passphrase
-//! (Argon2id, then XChaCha20-Poly1305). The passphrase is asked once per
+//! (Argon2id through `pqbox::password::derive_key`, HKDF-SHA-256, then
+//! XChaCha20-Poly1305). The Argon2id costs belong to the key file's version,
+//! never read from the file. The passphrase is asked once per
 //! device; what the device keeps is the secret key (Keychain, or a 0600
 //! file), so Argon2id runs once.
 
@@ -14,18 +16,38 @@ use std::io::IsTerminal;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use nubes_core::passphrase::{self, Costs};
-use pqbox::{aead, kem, Suite};
+use pqbox::password::{self, Params};
+use pqbox::{aead, kdf, kem, Suite};
 use rand_core::UnwrapErr;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-/// Associated data of the locked key in `key.json`.
-const KEY_AAD: &[u8] = b"nubes/v1/key.json";
+/// `key.json`'s format name and the only version this build reads.
+const KEY_FORMAT: &str = "nubes-key";
+const KEY_VERSION: u32 = 1;
+/// Argon2id costs of key file version 1 (pqbox's defaults: 64 MiB, 3 passes,
+/// 1 lane). Part of the format: a new version, never a field in the file.
+const KEY_V1_COSTS: Params = Params {
+    m_cost: 64 * 1024,
+    t_cost: 3,
+    p_cost: 1,
+};
+/// HKDF-SHA-256 `info` of the key that locks the key pair.
+const WRAP_INFO: &[u8] = b"nubes/v1/folder-key";
+/// Associated data of the locked key pair.
+const KEY_AAD: &[u8] = b"nubes/v1/key-file";
 
 /// The operating system's CSPRNG.
 fn rng() -> UnwrapErr<getrandom::SysRng> {
     UnwrapErr(getrandom::SysRng)
+}
+
+/// The key that locks a folder's key pair (key file version 1):
+/// HKDF-SHA-256(Argon2id(passphrase, salt), info = `nubes/v1/folder-key`).
+fn wrap_key(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let k = password::derive_key(passphrase.as_bytes(), salt, KEY_V1_COSTS, 32)
+        .map_err(|e| anyhow!("deriving the key: {e}"))?;
+    kdf::hkdf_sha256(k.as_bytes(), b"", WRAP_INFO, 32).map_err(|e| anyhow!("deriving the key: {e}"))
 }
 
 /// `.nubes/key.json`: the folder's key pair, locked by the passphrase.
@@ -33,19 +55,10 @@ fn rng() -> UnwrapErr<getrandom::SysRng> {
 struct KeyFile {
     format: String,
     version: u32,
-    kdf: Kdf,
+    /// Argon2id salt, base64 (16 bytes).
+    salt: String,
     /// A pqbox AEAD ciphertext (XChaCha20-Poly1305) of [`KeyPair`] as JSON, base64.
     key: String,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Kdf {
-    name: String,
-    m: u32,
-    t: u32,
-    p: u32,
-    /// Base64.
-    salt: String,
 }
 
 /// What `key.json` locks: both halves, base64 (the web app has no way to
@@ -107,11 +120,8 @@ impl Cipher {
 
     /// `key.json`: the key pair, locked with the passphrase.
     pub fn lock(&self, pass: &str) -> Result<Vec<u8>> {
-        let costs = Costs::default();
-        let mut salt = [0u8; passphrase::SALT_LEN];
-        getrandom::fill(&mut salt).map_err(|e| anyhow!("no randomness: {e}"))?;
-        let wrap =
-            passphrase::passphrase_key(pass.as_bytes(), &salt, costs).map_err(|e| anyhow!(e))?;
+        let salt = password::generate_salt(&mut rng());
+        let wrap = wrap_key(pass, &salt)?;
         let pair = Zeroizing::new(serde_json::to_vec(&KeyPair {
             secret_key: STANDARD.encode(&self.key.to_bytes()[..]),
             public_key: self.public_key(),
@@ -125,15 +135,9 @@ impl Cipher {
         )
         .map_err(|e| anyhow!("encrypting the key: {e}"))?;
         let file = KeyFile {
-            format: "nubes-key".into(),
-            version: 1,
-            kdf: Kdf {
-                name: "argon2id".into(),
-                m: costs.m,
-                t: costs.t,
-                p: costs.p,
-                salt: STANDARD.encode(salt),
-            },
+            format: KEY_FORMAT.into(),
+            version: KEY_VERSION,
+            salt: STANDARD.encode(salt),
             key: STANDARD.encode(locked),
         };
         Ok(format!("{}\n", serde_json::to_string_pretty(&file)?).into_bytes())
@@ -142,24 +146,17 @@ impl Cipher {
     /// Opens `key.json` with the passphrase.
     pub fn unlock(key_file: &[u8], pass: &str) -> Result<Self> {
         let file: KeyFile = serde_json::from_slice(key_file).context("invalid .nubes/key.json")?;
-        if file.format != "nubes-key" || file.version != 1 || file.kdf.name != "argon2id" {
+        if file.format != KEY_FORMAT || file.version != KEY_VERSION {
             bail!(
-                "unsupported .nubes/key.json (format {} version {}, {})",
+                "unsupported .nubes/key.json ({} version {}): this nubes reads {KEY_FORMAT} version {KEY_VERSION}",
                 file.format,
-                file.version,
-                file.kdf.name
+                file.version
             );
         }
         let salt = STANDARD
-            .decode(&file.kdf.salt)
+            .decode(&file.salt)
             .context("invalid salt in .nubes/key.json")?;
-        let costs = Costs {
-            m: file.kdf.m,
-            t: file.kdf.t,
-            p: file.kdf.p,
-        };
-        let wrap =
-            passphrase::passphrase_key(pass.as_bytes(), &salt, costs).map_err(|e| anyhow!(e))?;
+        let wrap = wrap_key(pass, &salt)?;
         let locked = STANDARD
             .decode(&file.key)
             .context("invalid .nubes/key.json")?;
@@ -211,6 +208,12 @@ pub fn passphrase(prompt: &str, confirm: bool) -> Result<String> {
 mod tests {
     use super::*;
 
+    const WRAP_KAT: &str = "3c4a017a245e59722053c68e57a8bc01cefbd4590165aec1d7a08caedf8f5b6a";
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
     #[test]
     fn round_trip() {
         let c = Cipher::generate().unwrap();
@@ -255,28 +258,71 @@ mod tests {
         let err = Cipher::unlock(&key, "wrong").err().unwrap();
         assert_eq!(err.to_string(), "wrong passphrase");
 
-        // Each part of the file matters.
-        let mut file: serde_json::Value = serde_json::from_slice(&key).unwrap();
-        file["kdf"]["t"] = serde_json::json!(4);
-        let changed = serde_json::to_vec(&file).unwrap();
-        assert!(Cipher::unlock(&changed, "correct horse battery").is_err());
-        let mut file: serde_json::Value = serde_json::from_slice(&key).unwrap();
-        file["kdf"]["salt"] = serde_json::json!(STANDARD.encode([0u8; 16]));
-        let changed = serde_json::to_vec(&file).unwrap();
-        assert!(Cipher::unlock(&changed, "correct horse battery").is_err());
-        let mut file: serde_json::Value = serde_json::from_slice(&key).unwrap();
-        let mut locked = STANDARD.decode(file["key"].as_str().unwrap()).unwrap();
-        let last = locked.len() - 1;
-        locked[last] ^= 1;
-        file["key"] = serde_json::json!(STANDARD.encode(locked));
-        let changed = serde_json::to_vec(&file).unwrap();
-        assert!(Cipher::unlock(&changed, "correct horse battery").is_err());
-        // A hostile cost is refused before any work.
-        let mut file: serde_json::Value = serde_json::from_slice(&key).unwrap();
-        file["kdf"]["m"] = serde_json::json!(4 * 1024 * 1024);
-        let changed = serde_json::to_vec(&file).unwrap();
-        assert!(Cipher::unlock(&changed, "correct horse battery").is_err());
-        assert!(Cipher::unlock(b"not json", "correct horse battery").is_err());
+        // Each part of the file matters; another version is refused.
+        let edit = |f: &dyn Fn(&mut serde_json::Value)| {
+            let mut v: serde_json::Value = serde_json::from_slice(&key).unwrap();
+            f(&mut v);
+            serde_json::to_vec(&v).unwrap()
+        };
+        let pass = "correct horse battery";
+        let salt = edit(&|v| v["salt"] = serde_json::json!(STANDARD.encode([0u8; 16])));
+        assert_eq!(
+            Cipher::unlock(&salt, pass).err().unwrap().to_string(),
+            "wrong passphrase"
+        );
+        let short = edit(&|v| v["salt"] = serde_json::json!(STANDARD.encode([0u8; 8])));
+        assert!(Cipher::unlock(&short, pass).is_err());
+        let tampered = edit(&|v| {
+            let mut locked = STANDARD.decode(v["key"].as_str().unwrap()).unwrap();
+            let last = locked.len() - 1;
+            locked[last] ^= 1;
+            v["key"] = serde_json::json!(STANDARD.encode(locked));
+        });
+        assert_eq!(
+            Cipher::unlock(&tampered, pass).err().unwrap().to_string(),
+            "wrong passphrase"
+        );
+        let v2 = edit(&|v| v["version"] = serde_json::json!(2));
+        assert!(Cipher::unlock(&v2, pass)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unsupported"));
+        assert!(Cipher::unlock(b"not json", pass).is_err());
+    }
+
+    #[test]
+    fn wrap_key_known_answer() {
+        // Frozen: a change here locks every encrypted folder out. Checked
+        // independently with Node's crypto.argon2Sync and hkdfSync, and by
+        // the web app (src/github/encrypted.test.ts).
+        let k = wrap_key("correct horse battery staple", &[7u8; 16]).unwrap();
+        assert_eq!(hex(&k), WRAP_KAT);
+    }
+
+    #[test]
+    fn reads_the_frozen_v1_folder() {
+        // test/fixtures/encrypted-v1: written once by this version; every
+        // later nubes must still open it (CLI here, web app in its tests).
+        let c = Cipher::unlock(
+            include_bytes!("../../test/fixtures/encrypted-v1/key.json"),
+            "correct horse battery staple",
+        )
+        .unwrap();
+        let plain = c
+            .decrypt(include_bytes!(
+                "../../test/fixtures/encrypted-v1/hello.txt.pqbox"
+            ))
+            .unwrap();
+        assert_eq!(plain, b"hello from nubes key file version 1\n");
+    }
+
+    #[test]
+    fn sealed_overhead_is_pqbox_max() {
+        assert_eq!(
+            pqbox::seal::overhead(Suite::Max) as u64,
+            nubes_core::SEALED_OVERHEAD
+        );
     }
 
     #[test]

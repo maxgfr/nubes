@@ -589,6 +589,10 @@ pub const KEY_FILE: &str = ".nubes/key.json";
 pub const SEALED_SUFFIX: &str = ".pqbox";
 /// What each `<path>.pqbox` holds: `{ plainSha, size, blobSha }`.
 pub const MANIFEST_FILE: &str = ".nubes/manifest.json";
+/// The only manifest version this build reads.
+const MANIFEST_VERSION: u32 = 1;
+/// An encrypted folder of format version 2 (age), no longer read.
+const LEGACY_KEY_FILE: &str = ".nubes/key.age";
 const FOLDER_META: &str = ".nubes/meta.json";
 
 /// One file of an encrypted folder, as the manifest records it.
@@ -740,6 +744,12 @@ impl<'a> Remote<'a> {
         }
         let m: Manifest =
             serde_json::from_slice(&self.gh.blob(&self.full, sha)?).context("invalid manifest")?;
+        if m.version != MANIFEST_VERSION {
+            bail!(
+                "unsupported .nubes/manifest.json (version {}): this folder was written by another version of nubes",
+                m.version
+            );
+        }
         self.manifests
             .borrow_mut()
             .insert(sha.to_string(), m.clone());
@@ -771,6 +781,9 @@ impl<'a> Remote<'a> {
             entries.iter().find(|e| e.path == p).map(|e| e.sha.clone())
         };
         s.key_blob = find(KEY_FILE);
+        if s.key_blob.is_none() && find(LEGACY_KEY_FILE).is_some() {
+            bail!("this folder was encrypted with age by an older nubes, which is no longer supported: create a new encrypted folder and copy the files there");
+        }
         s.encrypted = s.key_blob.is_some();
         if s.encrypted {
             if let Some(m) = find(MANIFEST_FILE) {
@@ -1020,7 +1033,7 @@ impl<'a> Remote<'a> {
         let mut out: Vec<Change> = Vec::new();
         if state.encrypted {
             let mut manifest = state.manifest.clone();
-            manifest.version = 1;
+            manifest.version = MANIFEST_VERSION;
             for c in changes {
                 let path = format!("{}{SEALED_SUFFIX}", self.repo_path(&c.path));
                 match &c.sha {

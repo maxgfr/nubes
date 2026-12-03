@@ -153,22 +153,6 @@ export function poolPlace(input: {
   return JSON.parse(wasm.poolPlace(JSON.stringify(input))) as Placement;
 }
 
-/**
- * The key that locks an encrypted folder's key: Argon2id(`passphrase`,
- * `salt`) with costs `m` (KiB), `t`, `p`, then HKDF-SHA-256, through pqbox
- * (crates/core/src/passphrase.rs, the CLI's very code). 32 bytes.
- */
-export function passphraseKey(
-  passphrase: string,
-  salt: Uint8Array,
-  m: number,
-  t: number,
-  p: number,
-): Uint8Array {
-  assertLoaded();
-  return wasm.passphraseKey(passphrase, salt, m, t, p);
-}
-
 export function isSafePath(path: string): boolean {
   assertLoaded();
   return wasm.isSafePath(path);

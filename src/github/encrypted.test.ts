@@ -2,8 +2,8 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakeGitHub } from "../../test/fake-github";
-import { cipherFor, lockKey, newCipher, unlockKey } from "../crypto";
-import { gitBlobSha, loadEngineSync, MAX_BLOB, MAX_ENCRYPTED_BLOB, passphraseKey } from "../engine";
+import { cipherFor, lockKey, newCipher, unlockKey, wrapKey } from "../crypto";
+import { gitBlobSha, loadEngineSync, MAX_BLOB, MAX_ENCRYPTED_BLOB } from "../engine";
 import { GitHub } from "./client";
 import { LockedError, Remote } from "./repo";
 
@@ -64,7 +64,6 @@ describe("encrypted folder", () => {
     expect(keyFile).toMatchObject({
       format: "nubes-key",
       version: 1,
-      kdf: { name: "argon2id", m: 65536, t: 3, p: 1 },
     });
     expect(stored[".nubes/key.json"]).not.toContain(JSON.parse(a.cipher?.secret ?? "{}").secretKey);
     const meta = JSON.parse(stored[".nubes/meta.json"] as string);
@@ -185,50 +184,72 @@ describe("pqbox", () => {
     const file = await lockKey(c, PASS);
     expect((await unlockKey(file, PASS)).secret).toBe(c.secret);
     await expect(unlockKey(file, "wrong")).rejects.toThrow("Wrong passphrase");
-    const edit = (f: (k: { kdf: Record<string, unknown>; key: string }) => void) => {
+    const edit = (f: (k: { version: number; salt: string; key: string }) => void) => {
       const k = JSON.parse(text(file));
       f(k);
       return bytes(JSON.stringify(k));
     };
-    await expect(
-      unlockKey(
-        edit((k) => (k.kdf.t = 4)),
-        PASS,
-      ),
-    ).rejects.toThrow("Wrong passphrase");
-    await expect(
-      unlockKey(
-        edit((k) => (k.kdf.salt = btoa("\0".repeat(16)))),
-        PASS,
-      ),
-    ).rejects.toThrow("Wrong passphrase");
-    await expect(
-      unlockKey(
-        edit((k) => (k.key = `${k.key.slice(0, -4)}AAA=`)),
-        PASS,
-      ),
-    ).rejects.toThrow("Wrong passphrase");
-    // A hostile cost is refused before any work.
-    await expect(
-      unlockKey(
-        edit((k) => (k.kdf.m = 4 * 1024 * 1024)),
-        PASS,
-      ),
-    ).rejects.toThrow();
+    const salt = edit((k) => {
+      k.salt = btoa("\0".repeat(16));
+    });
+    await expect(unlockKey(salt, PASS)).rejects.toThrow("Wrong passphrase");
+    const tampered = edit((k) => {
+      k.key = `${k.key.slice(0, -4)}AAA=`;
+    });
+    await expect(unlockKey(tampered, PASS)).rejects.toThrow("Wrong passphrase");
+    // A salt pqbox refuses (under 16 bytes), another version, not JSON.
+    const short = edit((k) => {
+      k.salt = btoa("\0".repeat(8));
+    });
+    await expect(unlockKey(short, PASS)).rejects.toThrow();
+    const v2 = edit((k) => {
+      k.version = 2;
+    });
+    await expect(unlockKey(v2, PASS)).rejects.toThrow("Unsupported");
     await expect(unlockKey(bytes("not json"), PASS)).rejects.toThrow("Invalid");
   });
 
-  test("the passphrase key is the CLI's (crates/core/src/passphrase.rs known answer)", () => {
-    const k = passphraseKey("correct horse battery staple", new Uint8Array(16).fill(7), 256, 1, 1);
+  test("the passphrase key is the CLI's (cli/src/crypt.rs known answer)", async () => {
+    const k = await wrapKey("correct horse battery staple", new Uint8Array(16).fill(7));
     expect(Buffer.from(k).toString("hex")).toBe(
-      "fa17d52591cf5b1db654d5ef7b5192490263980fd62ec43fd845640d15ce1e5e",
+      "3c4a017a245e59722053c68e57a8bc01cefbd4590165aec1d7a08caedf8f5b6a",
     );
-    expect(() => passphraseKey("p", new Uint8Array(15), 256, 1, 1)).toThrow();
+  });
+});
+
+describe("compatibility", () => {
+  const fixture = (name: string) =>
+    new Uint8Array(readFileSync(join(import.meta.dir, "../../test/fixtures/encrypted-v1", name)));
+
+  test("the frozen version 1 folder still opens (test/fixtures/encrypted-v1)", async () => {
+    const c = await unlockKey(fixture("key.json"), PASS);
+    expect(text(await c.decrypt(fixture("hello.txt.pqbox")))).toBe(
+      "hello from nubes key file version 1\n",
+    );
+  });
+
+  test("a folder encrypted with age (format version 2) is refused with a clear message", async () => {
+    const { fake, remote } = setup();
+    fake.push("octo/files", {
+      ".nubes/meta.json": '{"format":"nubes","version":2,"mode":"age"}',
+      ".nubes/key.age": "age-encryption.org/v1",
+      "a.txt.age": "age-encryption.org/v1",
+    });
+    await expect(remote().state()).rejects.toThrow("encrypted with age by an older nubes");
+  });
+
+  test("a manifest of another version is refused", async () => {
+    const { fake, remote } = setup();
+    const a = remote();
+    await a.initEncryption(PASS);
+    await write(a, { "x.txt": "x" });
+    fake.push("octo/files", { ".nubes/manifest.json": '{"version":2,"files":{}}' });
+    await expect(remote().state()).rejects.toThrow("Unsupported .nubes/manifest.json");
   });
 });
 
 describe("encrypted size", () => {
-  test("a sealed file is the plain size plus a fixed overhead (sealed_size_max in nubes-core)", async () => {
+  test("a sealed file is the plain size plus a fixed overhead (SEALED_OVERHEAD in nubes-core)", async () => {
     const cipher = await newCipher();
     const bound = (n: number) => n + 1711;
     for (const n of [0, 1, 65535, 65536, 65537, 3 * 65536 + 5]) {

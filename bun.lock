@@ -7,7 +7,7 @@
       "dependencies": {
         "@preact/signals": "2.11.2",
         "fflate": "0.8.3",
-        "pqbox": "^1.0.0",
+        "pqbox": "^1.1.0",
         "preact": "10.29.8",
       },
       "devDependencies": {
@@ -95,7 +95,7 @@
 
     "playwright-core": ["playwright-core@1.63.0", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-rYCsBF/M5HjUch52bbtVONEFjv6Xu8sm8h72dNlR5bzIE1fvC/bxgspzkjSfU+MweEMmPM8KJebG6nnyxo5mCg=="],
 
-    "pqbox": ["pqbox@1.0.0", "", {}, "sha512-yi1m994qSBNbCzeWIxOcxwsg2ZVBI0HV7GD5LKNU8P0L8U0SkwQaZpWL86bwcKZAFaQnZMUocFI2eARrk86jrA=="],
+    "pqbox": ["pqbox@1.1.0", "", {}, "sha512-82xL9kc+/CMabT071rSIimK3B2Sr9vAiXfvpDVRL5XVhsmFicCkIA9SGn4pk1Nr6i5/jSxRBOBZeIrzbodnUqw=="],
 
     "preact": ["preact@10.29.8", "", { "peerDependencies": { "preact-render-to-string": ">=5" }, "optionalPeers": ["preact-render-to-string"] }, "sha512-ej2aVZ+vZ8WO7tvlQWRM9N63A0KzF9q4mWJfDUHgYaIofWY9hu74QdnQrjoPMmZi2/nZ5gN0bJCQF49xQqx09Q=="],
 

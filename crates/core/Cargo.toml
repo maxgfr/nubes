@@ -1,7 +1,7 @@
 [package]
 name = "nubes-core"
 version = "0.0.0"
-description = "nubes sync engine: git blob hashing, ignore rules, the three-way sync planner and the passphrase key derivation. Pure, no I/O."
+description = "nubes sync engine: git blob hashing, ignore rules and the three-way sync planner. Pure, no I/O."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,12 +12,3 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
-# Cryptography: pqbox (Argon2id, HKDF-SHA-256, the sealed-box size).
-pqbox = "1"
-base64ct = { version = "1", features = ["alloc"] }
-rand_core = "0.10"
-zeroize = "1"
-
-[dev-dependencies]
-# Checks that the passphrase key is Argon2id itself (the crate pqbox uses).
-argon2 = "0.6"

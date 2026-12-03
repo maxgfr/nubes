@@ -23,15 +23,15 @@
   takes breaking both, and against a quantum computer it rests on
   ML-KEM-1024), HKDF-SHA-256, then XChaCha20-Poly1305. GitHub then sees the file names, sizes, dates and
   commit messages, not the contents. All of nubes' cryptography goes through
-  pqbox (the Rust crate in the CLI and, for the passphrase, in the web app's
-  engine; the npm package in the browser); randomness comes from the
-  operating system (or the browser's) CSPRNG.
+  pqbox (the Rust crate in the CLI, the npm package in the browser);
+  randomness comes from the operating system's (or the browser's) CSPRNG.
 - The folder's key pair is in the repository (`.nubes/key.json`), encrypted
-  with your passphrase: Argon2id (64 MiB, 3 passes) then XChaCha20-Poly1305.
-  The passphrase's strength is the folder's: Argon2id slows down guessing, it
-  does not make a weak passphrase strong. Nobody can reset it. A key file
-  asking for more than 256 MiB, 10 passes or 8 lanes is refused before any
-  work, so a hostile one cannot exhaust a device.
+  with your passphrase: Argon2id (pqbox's `derive_key`, 64 MiB, 3 passes),
+  HKDF-SHA-256, then XChaCha20-Poly1305. The costs are fixed by the key
+  file's version, never read from the file, so someone who can write to the
+  repository cannot weaken them or make a device spend more. The
+  passphrase's strength is the folder's: Argon2id slows down guessing, it
+  does not make a weak passphrase strong. Nobody can reset it.
 - Encryption protects the contents, not the folder's shape: someone who can
   write to the repository cannot read the files, but can delete them, or swap
   which encrypted file a name points to (`.nubes/manifest.json` is not

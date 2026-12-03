@@ -69,6 +69,10 @@ export const META_PATH = ".nubes/meta.json";
 export const OWN_DIR = ".nubes/";
 export const KEY_FILE = ".nubes/key.json";
 export const MANIFEST_FILE = ".nubes/manifest.json";
+/** The only manifest version this build reads. */
+const MANIFEST_VERSION = 1;
+/** An encrypted folder of format version 2 (age), no longer read. */
+const LEGACY_KEY_FILE = ".nubes/key.age";
 /** Suffix of each file of an encrypted folder: a pqbox sealed box. */
 export const SEALED_SUFFIX = ".pqbox";
 /** FORMAT.md version of an encrypted folder (pqbox), a member of a pool included. */
@@ -144,7 +148,11 @@ export class Remote {
     const m = JSON.parse(
       new TextDecoder().decode(await this.gh.blob(this.target.full, sha)),
     ) as Partial<Manifest>;
-    const out: Manifest = { version: m.version ?? 1, files: m.files ?? {} };
+    if (m.version !== MANIFEST_VERSION)
+      throw new Error(
+        `Unsupported .nubes/manifest.json (version ${m.version}): this folder was written by another version of nubes.`,
+      );
+    const out: Manifest = { version: m.version, files: m.files ?? {} };
     this.#manifests.set(sha, out);
     return out;
   }
@@ -160,6 +168,10 @@ export class Remote {
     const entries = (await this.gh.tree(full, tree)).filter((e) => e.type === "blob");
     const find = (p: string) => entries.find((e) => e.path === strip + p)?.sha ?? null;
     const keyBlob = find(KEY_FILE);
+    if (!keyBlob && find(LEGACY_KEY_FILE))
+      throw new Error(
+        "This folder was encrypted with age by an older nubes, which is no longer supported: create a new encrypted folder and copy the files there.",
+      );
     const encrypted = keyBlob !== null;
     const manifestBlob = encrypted ? find(MANIFEST_FILE) : null;
     const manifest: Manifest = manifestBlob

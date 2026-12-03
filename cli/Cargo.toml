@@ -24,8 +24,8 @@ ureq = { version = "3", features = ["json"] }
 walkdir = "2"
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 # Cryptography: pqbox (pqbox-max sealed boxes, XChaCha20-Poly1305, Argon2id
-# through nubes-core) and the operating system's CSPRNG.
-pqbox = "1"
+# key derivation, HKDF-SHA-256) and the operating system's CSPRNG.
+pqbox = "1.1"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 rand_core = "0.10"
 zeroize = "1"

@@ -237,6 +237,16 @@ describe.skipIf(!has)("nubes CLI", () => {
     );
   });
 
+  test("a folder encrypted with age by an older nubes is refused, not taken for a plain one", async () => {
+    fake.push(repo, {
+      ".nubes/meta.json": '{"format":"nubes","version":2,"mode":"age"}',
+      ".nubes/key.age": "age-encryption.org/v1",
+      "a.txt.age": "age-encryption.org/v1",
+    });
+    const a = folder();
+    await expect(nubes(a, ["init", repo])).rejects.toThrow(/encrypted with age by an older nubes/);
+  });
+
   test("a file that would pass 100 MB once encrypted is skipped, and the rest syncs", async () => {
     const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
     const a = folder();

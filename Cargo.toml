@@ -29,7 +29,7 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
-[profile.dev.package.ml-kem]
+[profile.dev.package.libcrux-ml-kem]
 opt-level = 3
 
 [profile.dev.package.p384]
@@ -42,11 +42,4 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.sha3]
-opt-level = 3
-
-# The browser runs Argon2id too: fast over small for it.
-[profile.wasm.package.argon2]
-opt-level = 3
-
-[profile.wasm.package.blake2]
 opt-level = 3

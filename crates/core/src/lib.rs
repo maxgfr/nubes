@@ -8,7 +8,6 @@
 pub mod blob;
 mod glob;
 pub mod ignore;
-pub mod passphrase;
 pub mod path;
 pub mod plan;
 pub mod pool;
@@ -28,10 +27,14 @@ pub const GITHUB_MAX_BLOB: u64 = 100 * 1024 * 1024;
 /// GitHub warns about files past this size (50 MiB).
 pub const GITHUB_WARN_BLOB: u64 = 50 * 1024 * 1024;
 
-/// The size of `plain` bytes once sealed in an encrypted folder: a pqbox
-/// sealed box (`pqbox-max`) adds a fixed header, KEM ciphertext, nonce and tag.
-pub fn sealed_size_max(plain: u64) -> u64 {
-    plain + pqbox::seal::overhead(pqbox::Suite::Max) as u64
+/// What a pqbox sealed box (`pqbox-max`) adds to a file in an encrypted
+/// folder: header, hybrid KEM ciphertext, nonce and tag (the CLI's tests
+/// check it against `pqbox::seal::overhead`).
+pub const SEALED_OVERHEAD: u64 = 1711;
+
+/// The size of `plain` bytes once sealed in an encrypted folder.
+pub const fn sealed_size_max(plain: u64) -> u64 {
+    plain + SEALED_OVERHEAD
 }
 
 /// The largest file an encrypted folder uploads: once encrypted, it still
