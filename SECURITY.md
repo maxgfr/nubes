@@ -17,17 +17,36 @@
 - **Plain folders are not encrypted.** Keep the repository private: anyone
   with access to it, and GitHub itself, can read the files.
 - **Encrypted folders** (`nubes init owner/repo --encrypt`, or "Encrypt the
-  files end to end" in the web app) store each file's content encrypted with
-  [age](https://age-encryption.org) (X25519, ChaCha20-Poly1305). GitHub then
-  sees the file names, sizes, dates and commit messages, not the contents. The
-  folder's key is in the repository, encrypted with your passphrase (scrypt):
-  the passphrase's strength is the folder's. Nobody can reset it.
+  files end to end" in the web app) store each file's content as a sealed box
+  of [pqbox](https://github.com/maxgfr/pqbox), suite `pqbox-max`: a fresh
+  hybrid key encapsulation per file (ML-KEM-1024 + ECDH P-384, so breaking it
+  takes breaking both, a quantum computer included), HKDF-SHA-256, then
+  XChaCha20-Poly1305. GitHub then sees the file names, sizes, dates and
+  commit messages, not the contents. All of nubes' cryptography goes through
+  pqbox (the Rust crate in the CLI and, for the passphrase, in the web app's
+  engine; the npm package in the browser); randomness comes from the
+  operating system (or the browser's) CSPRNG.
+- The folder's key pair is in the repository (`.nubes/key.json`), encrypted
+  with your passphrase: Argon2id (64 MiB, 3 passes) then XChaCha20-Poly1305.
+  The passphrase's strength is the folder's: Argon2id slows down guessing, it
+  does not make a weak passphrase strong. Nobody can reset it. A key file
+  asking for more than 256 MiB, 10 passes or 8 lanes is refused before any
+  work, so a hostile one cannot exhaust a device.
 - Encryption protects the contents, not the folder's shape: someone who can
   write to the repository cannot read the files, but can delete them, or swap
   which encrypted file a name points to (`.nubes/manifest.json` is not
-  signed). The history keeps every earlier version. A replaced `key.age` is
-  not used by devices that already keep the key, and a new device would
-  refuse it ("wrong passphrase").
+  signed), or add files sealed to the folder's public key (sealed boxes do
+  not authenticate who wrote them). The history keeps every earlier version.
+  A replaced `key.json` is not used by devices that already keep the key, and
+  a new device would refuse it ("wrong passphrase"); a device never takes the
+  public key from `meta.json`, only from the key it unlocked.
+- pqbox, and the post-quantum crates under it, have not been independently
+  audited (see pqbox's
+  [threat model](https://github.com/maxgfr/pqbox/blob/main/THREAT_MODEL.md)).
+- Outside pqbox, on purpose: git's SHA-1 blob ids (git's object format; they
+  name content and catch corruption, they are not what keeps it secret), TLS
+  to `api.github.com` (HTTPS), and the SHA-256 checksums of the release
+  binaries (what Homebrew checks).
 - A device keeps the folder's key, not the passphrase: the CLI in the macOS
   Keychain or a 0600 file, the web app like its token. Anyone with access to
   that device's storage can read the folder: `nubes lock` (CLI) or "Forget

@@ -3,8 +3,8 @@
  * prefix (a sub-folder of the repository). Paths here are relative to the
  * prefix; the repository-wide `.nubes/meta.json` marks it as a nubes repo.
  *
- * An encrypted folder (it has `.nubes/key.age`) stores each file as
- * `<path>.age`, and `.nubes/manifest.json` maps each path to the id of its
+ * An encrypted folder (it has `.nubes/key.json`) stores each file as
+ * `<path>.pqbox` (a pqbox sealed box), and `.nubes/manifest.json` maps each path to the id of its
  * plain content. This class hides the difference: paths and ids are the
  * plain ones in both modes, so the engine compares the same things. Mirrors
  * `Remote` in cli/src/github.rs.
@@ -33,7 +33,7 @@ export interface Sealed {
   /** The git blob id of the plain content (what the engine compares). */
   plainSha: string;
   size: number;
-  /** The blob that stores it, encrypted, as `<path>.age`. */
+  /** The blob that stores it, encrypted, as `<path>.pqbox`. */
   blobSha: string;
 }
 
@@ -54,7 +54,7 @@ export interface RemoteState {
   hasMeta: boolean;
   /** Its blob id. */
   metaBlob?: string | null;
-  /** Whether the folder is encrypted (it has `.nubes/key.age`). */
+  /** Whether the folder is encrypted (it has `.nubes/key.json`). */
   encrypted?: boolean;
   keyBlob?: string | null;
   manifest?: Manifest;
@@ -67,10 +67,12 @@ export interface RemoteState {
 export const META_PATH = ".nubes/meta.json";
 /** nubes' own files, at the top of the nubes folder. */
 export const OWN_DIR = ".nubes/";
-export const KEY_FILE = ".nubes/key.age";
+export const KEY_FILE = ".nubes/key.json";
 export const MANIFEST_FILE = ".nubes/manifest.json";
-/** FORMAT.md version of an encrypted folder. */
-const AGE_FORMAT_VERSION = 2;
+/** Suffix of each file of an encrypted folder: a pqbox sealed box. */
+export const SEALED_SUFFIX = ".pqbox";
+/** FORMAT.md version of an encrypted folder (pqbox), a member of a pool included. */
+const ENCRYPTED_FORMAT_VERSION = 4;
 /** FORMAT.md version of a member of a pool (plain or encrypted). */
 export const POOL_FORMAT_VERSION = 3;
 
@@ -121,9 +123,9 @@ export class Remote {
     return this.prefix ? `${this.prefix}/${path}` : path;
   }
 
-  /** Where a file is stored in the repository (`.age` added in an encrypted folder). */
+  /** Where a file is stored in the repository (`.pqbox` added in an encrypted folder). */
   storedPath(path: string): string {
-    return this.encrypted ? `${this.full(path)}.age` : this.full(path);
+    return this.encrypted ? `${this.full(path)}${SEALED_SUFFIX}` : this.full(path);
   }
 
   /** The nubes path of a repository path, or null if outside the folder or nubes' own. */
@@ -133,7 +135,7 @@ export class Remote {
     const rel = repoPath.slice(strip.length);
     if (rel.startsWith(OWN_DIR)) return null;
     if (!this.encrypted) return rel;
-    return rel.endsWith(".age") ? rel.slice(0, -4) : null;
+    return rel.endsWith(SEALED_SUFFIX) ? rel.slice(0, -SEALED_SUFFIX.length) : null;
   }
 
   async #manifest(sha: string): Promise<Manifest> {
@@ -183,7 +185,7 @@ export class Remote {
         files.set(rel, { sha: e.sha, size: e.size ?? 0, mode: e.mode });
         continue;
       }
-      const path = rel.endsWith(".age") ? rel.slice(0, -4) : null;
+      const path = rel.endsWith(SEALED_SUFFIX) ? rel.slice(0, -SEALED_SUFFIX.length) : null;
       const m = path ? manifest.files[path] : undefined;
       if (!path || !m || m.blobSha !== e.sha) {
         foreign.push(rel);
@@ -215,11 +217,13 @@ export class Remote {
     return this.gh.head(this.target.full, this.target.branch);
   }
 
-  /** FORMAT.md's `.nubes/meta.json` for this folder. */
-  metaText(recipient?: string): string {
-    const m: Record<string, unknown> = recipient
-      ? { format: "nubes", version: AGE_FORMAT_VERSION, mode: "age", recipient }
-      : { format: "nubes", version: 1, mode: "plain" };
+  /** FORMAT.md's `.nubes/meta.json` for this folder (with its public key if encrypted). */
+  metaText(publicKey?: string): string {
+    const m: Record<string, unknown> = {
+      format: "nubes",
+      version: 1,
+      mode: publicKey ? "pqbox" : "plain",
+    };
     const pool = this.target.pool;
     if (pool)
       Object.assign(m, {
@@ -228,6 +232,8 @@ export class Remote {
         index: pool.index,
         maxSize: pool.maxSize,
       });
+    if (publicKey)
+      Object.assign(m, { version: ENCRYPTED_FORMAT_VERSION, suite: "pqbox-max", publicKey });
     m.createdAt = new Date().toISOString();
     return `${JSON.stringify(m, null, 2)}\n`;
   }
@@ -278,15 +284,15 @@ export class Remote {
       throw new Error(
         `This folder already has ${state.files.size} plain file${state.files.size === 1 ? "" : "s"}: encryption is for a new folder (a new repository, or a new folder inside one).`,
       );
-    const { cipher, recipient } = await newCipher();
-    await this.#seal(state, await lockKey(cipher, passphrase), recipient);
+    const cipher = await newCipher();
+    await this.#seal(state, await lockKey(cipher, passphrase), cipher.publicKey);
     this.cipher = cipher;
     return cipher;
   }
 
   /**
    * Makes a new, empty member of an encrypted pool encrypted with the pool's
-   * key: the same `key.age` (locked by the same passphrase).
+   * key: the same `key.json` (locked by the same passphrase).
    */
   async adoptKey(keyFile: Uint8Array, cipher: Cipher): Promise<void> {
     let state = await this.state();
@@ -297,21 +303,21 @@ export class Remote {
     if (!state.encrypted) {
       if (state.files.size > 0)
         throw new Error(`${this.target.full} has plain files: it cannot join an encrypted folder.`);
-      await this.#seal(state, keyFile, cipher.recipient);
+      await this.#seal(state, keyFile, cipher.publicKey);
     }
     this.encrypted = true;
     this.cipher = cipher;
   }
 
-  /** Commits the key file and the age meta.json. */
-  async #seal(state: RemoteState, keyFile: Uint8Array, recipient: string): Promise<void> {
+  /** Commits the key file and the encrypted folder's meta.json. */
+  async #seal(state: RemoteState, keyFile: Uint8Array, publicKey: string): Promise<void> {
     const { full } = this.target;
     await this.commit(
       [
         { path: KEY_FILE, sha: await this.gh.createBlob(full, keyFile) },
         {
           path: META_PATH,
-          sha: await this.gh.createBlob(full, enc.encode(this.metaText(recipient))),
+          sha: await this.gh.createBlob(full, enc.encode(this.metaText(publicKey))),
         },
       ],
       "nubes: encrypt this folder",
@@ -368,7 +374,7 @@ export class Remote {
   /**
    * Commits `changes` (nubes paths, plain ids) on `state` and moves the
    * branch, only if nobody moved it in between (RefMovedError otherwise).
-   * In an encrypted folder, files go to `<path>.age` and the manifest
+   * In an encrypted folder, files go to `<path>.pqbox` and the manifest
    * follows in the same commit.
    */
   async commit(changes: TreeChange[], message: string, state: RemoteState): Promise<string> {
@@ -380,7 +386,7 @@ export class Remote {
       const files = { ...state.manifest?.files };
       out = [];
       for (const c of changes) {
-        const path = `${this.full(c.path)}.age`;
+        const path = `${this.full(c.path)}${SEALED_SUFFIX}`;
         if (c.sha === null) {
           delete files[c.path];
           out.push({ path, sha: null });

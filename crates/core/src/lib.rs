@@ -8,6 +8,7 @@
 pub mod blob;
 mod glob;
 pub mod ignore;
+pub mod passphrase;
 pub mod path;
 pub mod plan;
 pub mod pool;
@@ -27,16 +28,15 @@ pub const GITHUB_MAX_BLOB: u64 = 100 * 1024 * 1024;
 /// GitHub warns about files past this size (50 MiB).
 pub const GITHUB_WARN_BLOB: u64 = 50 * 1024 * 1024;
 
-/// Upper bound on the size of `plain` bytes once encrypted with age (an
-/// encrypted folder, FORMAT.md version 2): a header (under 1 KiB for one
-/// X25519 recipient), a 16-byte nonce, and a 16-byte tag per 64 KiB chunk.
-pub const fn sealed_size_max(plain: u64) -> u64 {
-    plain + 1024 + 16 + 16 * (plain / 65536 + 1)
+/// The size of `plain` bytes once sealed in an encrypted folder: a pqbox
+/// sealed box (`pqbox-max`) adds a fixed header, KEM ciphertext, nonce and tag.
+pub fn sealed_size_max(plain: u64) -> u64 {
+    plain + pqbox::seal::overhead(pqbox::Suite::Max) as u64
 }
 
 /// The largest file an encrypted folder uploads: once encrypted, it still
 /// fits in [`GITHUB_MAX_BLOB`].
-pub const GITHUB_MAX_ENCRYPTED: u64 = GITHUB_MAX_BLOB - 32 * 1024;
+pub const GITHUB_MAX_ENCRYPTED: u64 = GITHUB_MAX_BLOB - 4 * 1024;
 
 /// Version of the on-repo format described in FORMAT.md.
 pub const FORMAT_VERSION: u32 = 1;

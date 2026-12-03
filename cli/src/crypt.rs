@@ -1,74 +1,182 @@
-//! End-to-end encryption (`age` mode, FORMAT.md version 2).
+//! End-to-end encryption of a folder (`pqbox` mode, FORMAT.md version 4),
+//! with [pqbox](https://github.com/maxgfr/pqbox) and its default suite
+//! `pqbox-max`.
 //!
-//! One X25519 identity per encrypted folder, stored in the repository as
-//! `<folder>/.nubes/key.age`, itself encrypted with the passphrase (scrypt).
-//! The passphrase is asked once per device; what the device keeps is the
-//! identity (Keychain, or a 0600 file), so scrypt runs once.
+//! One KEM key pair per encrypted folder (ML-KEM-1024 + ECDH P-384); each
+//! file is a pqbox sealed box to its public key. The key pair is stored in
+//! the repository as `<folder>/.nubes/key.json`, locked by the passphrase
+//! (Argon2id, then XChaCha20-Poly1305). The passphrase is asked once per
+//! device; what the device keeps is the secret key (Keychain, or a 0600
+//! file), so Argon2id runs once.
 
 use std::io::IsTerminal;
-use std::str::FromStr;
 
-use age::secrecy::{ExposeSecret, SecretString};
 use anyhow::{anyhow, bail, Context, Result};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
+use nubes_core::passphrase::{self, Costs};
+use pqbox::{aead, kem, Suite};
+use rand_core::UnwrapErr;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
-/// The scrypt work factor of `key.age` (age's default for passphrases).
-const WORK_FACTOR: u8 = 18;
+/// Associated data of the locked key in `key.json`.
+const KEY_AAD: &[u8] = b"nubes/v1/key.json";
+
+/// The operating system's CSPRNG.
+fn rng() -> UnwrapErr<getrandom::SysRng> {
+    UnwrapErr(getrandom::SysRng)
+}
+
+/// `.nubes/key.json`: the folder's key pair, locked by the passphrase.
+#[derive(Serialize, Deserialize)]
+struct KeyFile {
+    format: String,
+    version: u32,
+    kdf: Kdf,
+    /// A pqbox AEAD ciphertext (XChaCha20-Poly1305) of [`KeyPair`] as JSON, base64.
+    key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Kdf {
+    name: String,
+    m: u32,
+    t: u32,
+    p: u32,
+    /// Base64.
+    salt: String,
+}
+
+/// What `key.json` locks: both halves, base64 (the web app has no way to
+/// derive a public key from a secret one).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyPair {
+    secret_key: String,
+    public_key: String,
+}
 
 /// What encrypts and decrypts a folder's files.
 pub struct Cipher {
-    identity: age::x25519::Identity,
-    recipient: age::x25519::Recipient,
+    key: kem::SecretKey,
 }
 
 impl Cipher {
-    pub fn generate() -> Self {
-        Self::from_identity(age::x25519::Identity::generate())
+    pub fn generate() -> Result<Self> {
+        let key = kem::SecretKey::generate(Suite::Max, &mut rng())
+            .map_err(|e| anyhow!("generating a key: {e}"))?;
+        Ok(Self { key })
     }
 
-    fn from_identity(identity: age::x25519::Identity) -> Self {
-        let recipient = identity.to_public();
-        Self {
-            identity,
-            recipient,
-        }
+    fn from_bytes(secret: &[u8]) -> Result<Self> {
+        let key = kem::SecretKey::from_bytes(secret).map_err(|e| anyhow!("invalid key: {e}"))?;
+        Ok(Self { key })
     }
 
-    /// From the `AGE-SECRET-KEY-1…` line a device keeps.
+    /// From the string a device keeps ([`Cipher::secret`]).
     pub fn parse(secret: &str) -> Result<Self> {
-        let id = age::x25519::Identity::from_str(secret.trim())
-            .map_err(|e| anyhow!("invalid stored key: {e}"))?;
-        Ok(Self::from_identity(id))
+        let bytes = Zeroizing::new(
+            URL_SAFE_NO_PAD
+                .decode(secret.trim())
+                .map_err(|_| anyhow!("invalid stored key"))?,
+        );
+        Self::from_bytes(&bytes).context("invalid stored key")
     }
 
+    /// The secret key, as a device keeps it (base64url, no padding).
     pub fn secret(&self) -> String {
-        self.identity.to_string().expose_secret().to_string()
+        URL_SAFE_NO_PAD.encode(&self.key.to_bytes()[..])
     }
 
-    pub fn recipient(&self) -> String {
-        self.recipient.to_string()
+    /// The public key, base64 (what meta.json records).
+    pub fn public_key(&self) -> String {
+        STANDARD.encode(self.key.public_key().to_bytes())
     }
 
     pub fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>> {
-        age::encrypt(&self.recipient, plain).context("encrypting")
+        pqbox::seal(self.key.public_key(), plain, &mut rng())
+            .map_err(|e| anyhow!("encrypting: {e}"))
     }
 
     pub fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>> {
-        age::decrypt(&self.identity, data)
-            .context("decrypting (was this file encrypted for this folder's key?)")
+        pqbox::open(&self.key, data)
+            .map(|p| p.to_vec())
+            .map_err(|_| anyhow!("decrypting: this file was not encrypted with this folder's key, or it was altered"))
     }
 
-    /// `key.age`: the identity, encrypted with the passphrase.
-    pub fn lock(&self, passphrase: &str) -> Result<Vec<u8>> {
-        let mut r = age::scrypt::Recipient::new(SecretString::from(passphrase.to_string()));
-        r.set_work_factor(WORK_FACTOR);
-        age::encrypt(&r, format!("{}\n", self.secret()).as_bytes()).context("encrypting the key")
+    /// `key.json`: the key pair, locked with the passphrase.
+    pub fn lock(&self, pass: &str) -> Result<Vec<u8>> {
+        let costs = Costs::default();
+        let mut salt = [0u8; passphrase::SALT_LEN];
+        getrandom::fill(&mut salt).map_err(|e| anyhow!("no randomness: {e}"))?;
+        let wrap =
+            passphrase::passphrase_key(pass.as_bytes(), &salt, costs).map_err(|e| anyhow!(e))?;
+        let pair = Zeroizing::new(serde_json::to_vec(&KeyPair {
+            secret_key: STANDARD.encode(&self.key.to_bytes()[..]),
+            public_key: self.public_key(),
+        })?);
+        let locked = aead::encrypt(
+            aead::Algorithm::XChaCha20Poly1305,
+            &wrap,
+            &pair,
+            KEY_AAD,
+            &mut rng(),
+        )
+        .map_err(|e| anyhow!("encrypting the key: {e}"))?;
+        let file = KeyFile {
+            format: "nubes-key".into(),
+            version: 1,
+            kdf: Kdf {
+                name: "argon2id".into(),
+                m: costs.m,
+                t: costs.t,
+                p: costs.p,
+                salt: STANDARD.encode(salt),
+            },
+            key: STANDARD.encode(locked),
+        };
+        Ok(format!("{}\n", serde_json::to_string_pretty(&file)?).into_bytes())
     }
 
-    /// Opens `key.age` with the passphrase.
-    pub fn unlock(key_file: &[u8], passphrase: &str) -> Result<Self> {
-        let id = age::scrypt::Identity::new(SecretString::from(passphrase.to_string()));
-        let plain = age::decrypt(&id, key_file).map_err(|_| anyhow!("wrong passphrase"))?;
-        Self::parse(&String::from_utf8_lossy(&plain))
+    /// Opens `key.json` with the passphrase.
+    pub fn unlock(key_file: &[u8], pass: &str) -> Result<Self> {
+        let file: KeyFile = serde_json::from_slice(key_file).context("invalid .nubes/key.json")?;
+        if file.format != "nubes-key" || file.version != 1 || file.kdf.name != "argon2id" {
+            bail!(
+                "unsupported .nubes/key.json (format {} version {}, {})",
+                file.format,
+                file.version,
+                file.kdf.name
+            );
+        }
+        let salt = STANDARD
+            .decode(&file.kdf.salt)
+            .context("invalid salt in .nubes/key.json")?;
+        let costs = Costs {
+            m: file.kdf.m,
+            t: file.kdf.t,
+            p: file.kdf.p,
+        };
+        let wrap =
+            passphrase::passphrase_key(pass.as_bytes(), &salt, costs).map_err(|e| anyhow!(e))?;
+        let locked = STANDARD
+            .decode(&file.key)
+            .context("invalid .nubes/key.json")?;
+        let pair =
+            aead::decrypt(&wrap, &locked, KEY_AAD).map_err(|_| anyhow!("wrong passphrase"))?;
+        let pair: KeyPair =
+            serde_json::from_slice(&pair).context("invalid key in .nubes/key.json")?;
+        let secret = Zeroizing::new(
+            STANDARD
+                .decode(&pair.secret_key)
+                .context("invalid key in .nubes/key.json")?,
+        );
+        let c = Self::from_bytes(&secret)?;
+        if c.public_key() != pair.public_key {
+            bail!("invalid key in .nubes/key.json: its two halves do not match");
+        }
+        Ok(c)
     }
 }
 
@@ -104,34 +212,79 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trip_and_key_file() {
-        let c = Cipher::generate();
+    fn round_trip() {
+        let c = Cipher::generate().unwrap();
         let data = b"hello, encrypted world";
         let enc = c.encrypt(data).unwrap();
-        assert_ne!(&enc[..], data);
-        // Each encryption is different (random file key), both decrypt.
+        assert!(!enc.windows(data.len()).any(|w| w == data));
+        // Each encryption is different (fresh encapsulation and nonce), both decrypt.
         assert_ne!(enc, c.encrypt(data).unwrap());
         assert_eq!(c.decrypt(&enc).unwrap(), data);
-
-        let key = c.lock("correct horse battery").unwrap();
-        let back = Cipher::unlock(&key, "correct horse battery").unwrap();
-        assert_eq!(back.secret(), c.secret());
+        assert_eq!(c.decrypt(&c.encrypt(b"").unwrap()).unwrap(), b"");
+        // The stored form gives the same key back.
+        let back = Cipher::parse(&c.secret()).unwrap();
+        assert_eq!(back.public_key(), c.public_key());
         assert_eq!(back.decrypt(&enc).unwrap(), data);
-        assert!(Cipher::unlock(&key, "wrong").is_err());
-        assert!(Cipher::generate().decrypt(&enc).is_err());
+        assert!(Cipher::parse("not a key").is_err());
     }
 
     #[test]
-    fn sealed_size_stays_within_the_bound() {
-        let c = Cipher::generate();
+    fn wrong_key_and_tampering_are_refused() {
+        let c = Cipher::generate().unwrap();
+        let enc = c.encrypt(b"secret").unwrap();
+        assert!(Cipher::generate().unwrap().decrypt(&enc).is_err());
+        for i in [0, 5, enc.len() / 2, enc.len() - 1] {
+            let mut bad = enc.clone();
+            bad[i] ^= 1;
+            assert!(c.decrypt(&bad).is_err(), "byte {i} flipped");
+        }
+        assert!(c.decrypt(&enc[..enc.len() - 1]).is_err());
+        assert!(c.decrypt(b"").is_err());
+    }
+
+    #[test]
+    fn key_file() {
+        let c = Cipher::generate().unwrap();
+        let enc = c.encrypt(b"data").unwrap();
+        let key = c.lock("correct horse battery").unwrap();
+        let text = String::from_utf8(key.clone()).unwrap();
+        assert!(!text.contains(&c.secret()));
+        let back = Cipher::unlock(&key, "correct horse battery").unwrap();
+        assert_eq!(back.secret(), c.secret());
+        assert_eq!(back.decrypt(&enc).unwrap(), b"data");
+        let err = Cipher::unlock(&key, "wrong").err().unwrap();
+        assert_eq!(err.to_string(), "wrong passphrase");
+
+        // Each part of the file matters.
+        let mut file: serde_json::Value = serde_json::from_slice(&key).unwrap();
+        file["kdf"]["t"] = serde_json::json!(4);
+        let changed = serde_json::to_vec(&file).unwrap();
+        assert!(Cipher::unlock(&changed, "correct horse battery").is_err());
+        let mut file: serde_json::Value = serde_json::from_slice(&key).unwrap();
+        file["kdf"]["salt"] = serde_json::json!(STANDARD.encode([0u8; 16]));
+        let changed = serde_json::to_vec(&file).unwrap();
+        assert!(Cipher::unlock(&changed, "correct horse battery").is_err());
+        let mut file: serde_json::Value = serde_json::from_slice(&key).unwrap();
+        let mut locked = STANDARD.decode(file["key"].as_str().unwrap()).unwrap();
+        let last = locked.len() - 1;
+        locked[last] ^= 1;
+        file["key"] = serde_json::json!(STANDARD.encode(locked));
+        let changed = serde_json::to_vec(&file).unwrap();
+        assert!(Cipher::unlock(&changed, "correct horse battery").is_err());
+        // A hostile cost is refused before any work.
+        let mut file: serde_json::Value = serde_json::from_slice(&key).unwrap();
+        file["kdf"]["m"] = serde_json::json!(4 * 1024 * 1024);
+        let changed = serde_json::to_vec(&file).unwrap();
+        assert!(Cipher::unlock(&changed, "correct horse battery").is_err());
+        assert!(Cipher::unlock(b"not json", "correct horse battery").is_err());
+    }
+
+    #[test]
+    fn sealed_size_is_the_bound() {
+        let c = Cipher::generate().unwrap();
         for n in [0usize, 1, 65535, 65536, 65537, 3 * 65536 + 5] {
             let sealed = c.encrypt(&vec![7u8; n]).unwrap();
-            let max = nubes_core::sealed_size_max(n as u64);
-            assert!(
-                sealed.len() as u64 <= max,
-                "{n} bytes sealed to {}",
-                sealed.len()
-            );
+            assert_eq!(sealed.len() as u64, nubes_core::sealed_size_max(n as u64));
         }
     }
 }

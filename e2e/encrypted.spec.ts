@@ -28,8 +28,8 @@ test("an encrypted folder: GitHub stores ciphertext; another session needs the p
     ]);
   await expect(page.getByText("All uploads saved")).toBeVisible();
   const stored = gh.files("octo/files");
-  expect(stored["diary.txt.age"]).toBeDefined();
-  expect(stored["diary.txt.age"]).not.toContain("dear diary");
+  expect(stored["diary.txt.pqbox"]).toBeDefined();
+  expect(stored["diary.txt.pqbox"]).not.toContain("dear diary");
   expect(stored["diary.txt"]).toBeUndefined();
   await page.locator(".row-main", { hasText: "diary.txt" }).click();
   await expect(page.locator(".preview pre")).toHaveText("dear diary");

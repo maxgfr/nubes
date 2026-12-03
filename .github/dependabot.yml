@@ -1,0 +1,66 @@
+# Dependency updates, checked every day. A new version is only proposed three
+# days after it is published (security updates are not delayed), so a
+# compromised release has time to be noticed and yanked.
+#
+# pqbox, which does all of nubes' cryptography, is covered twice: the crate
+# (cargo: the CLI and the engine) and the npm package (bun: the web app).
+#
+# Commit messages are conventional: Rust dependencies are `fix(deps)`, so that
+# semantic-release publishes a new CLI with them; the web app's are
+# `chore(deps)` (the site is deployed on every push, no CLI release needed);
+# Actions are `ci(deps)`.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: fix
+      prefix-development: chore
+      include: scope
+    groups:
+      pqbox:
+        patterns:
+          - pqbox
+      cargo:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - pqbox
+
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      pqbox:
+        patterns:
+          - pqbox
+      npm:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - pqbox
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns:
+          - "*"

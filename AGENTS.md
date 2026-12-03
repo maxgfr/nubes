@@ -10,6 +10,11 @@
   keep the two clients in step.
 - `src/`: the Preact web app. Only `api.github.com` is reachable (CSP in
   `scripts/build.ts`); URLs must stay relative (site served under `/nubes/`).
+- Cryptography goes through pqbox only (`pqbox` crate and npm package, suite
+  `pqbox-max`), never a hand-written primitive. `cli/src/crypt.rs` and
+  `src/crypto.ts` mirror each other; the passphrase key is derived once, in
+  `crates/core/src/passphrase.rs`, for both (its known answer is frozen: a
+  change locks every encrypted folder out).
 - `test/fake-github.ts`: in-memory GitHub used by every test. Never call the
   real API from tests.
 - Commits follow Conventional Commits: `fix`/`feat` on `cli/` or `crates/`

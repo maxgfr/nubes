@@ -23,7 +23,12 @@ serde_json = "1"
 ureq = { version = "3", features = ["json"] }
 walkdir = "2"
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
-age = "0.12"
+# Cryptography: pqbox (pqbox-max sealed boxes, XChaCha20-Poly1305, Argon2id
+# through nubes-core) and the operating system's CSPRNG.
+pqbox = "1"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+rand_core = "0.10"
+zeroize = "1"
 
 [dev-dependencies]
 tempfile = "3"

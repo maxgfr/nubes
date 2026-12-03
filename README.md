@@ -125,9 +125,12 @@ match, differing ones become conflict copies, nothing is deleted.
 A folder can be encrypted end to end when it is created: `nubes init <name>
 --encrypt` (or `owner/repo --encrypt`, `owner/repo:folder`), or "Encrypt the
 files end to end" when naming the folder in the web app. Each file is stored
-as `<name>.age` ([age](https://age-encryption.org) encryption); its key is in
-the repository (copied into each new repository of the folder: one
-passphrase for all of them), locked by your passphrase, which each device
+as `<name>.pqbox`, a sealed box of [pqbox](https://github.com/maxgfr/pqbox)
+with its default suite `pqbox-max`: post-quantum hybrid encryption
+(ML-KEM-1024 + ECDH P-384, then XChaCha20-Poly1305), so ciphertexts recorded
+today stay closed to a future quantum computer. The folder's key is in the
+repository (copied into each new repository of the folder: one passphrase
+for all of them), locked by your passphrase (Argon2id), which each device
 asks for once.
 GitHub then sees file names and sizes, not contents. A plain folder cannot be
 converted: create a new one and copy the files. See [`FORMAT.md`](FORMAT.md)
@@ -143,8 +146,8 @@ Teaches coding agents to use the `nubes` CLI ([`skills/nubes/SKILL.md`](skills/n
 
 ## Limits
 
-- 100 MB per file (GitHub's limit for blobs), 32 KB less in an encrypted
-  folder (encryption adds a little). Larger files are skipped and reported,
+- 100 MB per file (GitHub's limit for blobs), 4 KB less in an encrypted
+  folder (encryption adds 1.7 KB). Larger files are skipped and reported,
   never split. Git LFS (2 GB per file, but a 10 GB storage and bandwidth
   quota) and release assets are not reachable from the browser, so nubes
   does not use them.
