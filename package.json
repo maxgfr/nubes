@@ -17,15 +17,15 @@
     "check-size": "bun scripts/check-size.ts"
   },
   "dependencies": {
-    "@preact/signals": "2.11.2",
+    "@preact/signals": "2.11.4",
     "fflate": "0.8.3",
     "pqbox": "^1.2.0",
-    "preact": "10.29.8"
+    "preact": "11.2.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.5.14",
-    "@playwright/test": "1.63.0",
-    "@types/bun": "1.4.2",
+    "@biomejs/biome": "2.6.9",
+    "@playwright/test": "1.65.1",
+    "@types/bun": "1.4.5",
     "typescript": "7.0.2"
   }
 }

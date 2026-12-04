@@ -100,13 +100,13 @@ h3 {
     border-color var(--fast) var(--ease);
 }
 
-.btn:hover:not(:disabled) {
-  background: var(--surface-2);
-}
-
 .btn:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-2);
 }
 
 .btn.primary {
