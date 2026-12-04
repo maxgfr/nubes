@@ -14,5 +14,6 @@
       "suspicious": { "noExplicitAny": "error" }
     }
   },
+  "markdown": { "formatter": { "enabled": false } },
   "assist": { "actions": { "source": { "organizeImports": "on" } } }
 }

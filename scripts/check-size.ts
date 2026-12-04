@@ -1,6 +1,6 @@
 /**
  * Bundle budget: the JavaScript needed for the first screen (the entry
- * script and everything it imports statically) must stay under 40 KB gzip.
+ * script and everything it imports statically) must stay under 41 KB gzip (raised from 40 KB for Preact 11).
  * Lazily loaded chunks (zip) and the engine (WebAssembly) are reported
  * but not counted.
  */
@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
-export const BUDGET_GZIP = 40 * 1024;
+export const BUDGET_GZIP = 41 * 1024;
 const DIST = resolve(import.meta.dir, "../dist");
 
 const gz = (file: string) => gzipSync(readFileSync(file), { level: 9 }).length;

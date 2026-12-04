@@ -1,7 +1,7 @@
 /** Inline icons (24px grid, stroke). */
-import type { JSX } from "preact";
+import type { JSX, SVGAttributes } from "preact";
 
-type P = { size?: number } & JSX.SVGAttributes<SVGSVGElement>;
+type P = { size?: number } & SVGAttributes<SVGSVGElement>;
 
 function Icon({ size = 20, children, ...rest }: P & { children: JSX.Element | JSX.Element[] }) {
   return (
