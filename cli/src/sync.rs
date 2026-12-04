@@ -576,7 +576,7 @@ pub fn watch(folder: &Folder, pool: &mut Pool<'_>, interval: Duration) -> Result
         if now >= next_poll {
             next_poll = now + interval;
             polls += 1;
-            if polls % DISCOVER_EVERY == 0 {
+            if polls.is_multiple_of(DISCOVER_EVERY) {
                 match pool.discover() {
                     Ok(found) => pending |= found,
                     Err(e) => eprintln!("checking the repositories failed: {e:#}"),
