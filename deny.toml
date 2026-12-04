@@ -1,0 +1,44 @@
+# cargo deny check: known vulnerabilities, licenses and where crates come from.
+
+[graph]
+all-features = true
+# The targets nubes builds: the CLI's release binaries (.github/workflows/release.yml) and the
+# engine's WebAssembly module. Listing them leaves out dependencies behind custom cfgs that no real
+# build sets, such as libcrux's `cfg(hax)` (its proof tooling, which pulls the unmaintained
+# proc-macro-error2), reached through pqbox's ML-KEM.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "wasm32-unknown-unknown",
+]
+
+[advisories]
+# Any vulnerability fails the build; unmaintained crates are reported for direct and transitive
+# dependencies alike. An advisory may only be ignored (`ignore = [...]`) with a dated reason.
+unmaintained = "all"
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    # notify (the CLI's file watcher).
+    "CC0-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
