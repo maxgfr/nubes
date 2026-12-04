@@ -6,7 +6,7 @@
  *   by blob id, so a preview or a download needs no network.
  */
 import type { RemoteState } from "../github/repo";
-import { idbDel, idbGet, idbSet } from "./idb";
+import { idbDel, idbGet, idbSet, idbUpdate } from "./idb";
 import type { Link } from "./settings";
 
 export const linkKey = (l: Link) => `${l.repo}#${l.branch}#${l.prefix}`;
@@ -64,25 +64,39 @@ export async function pendingFiles(l: Link): Promise<PendingFile[]> {
   }));
 }
 
-/** Queues files (a later file for the same path replaces the earlier one); returns the queue length. */
+/**
+ * Queues files (a later file for the same path replaces the earlier one);
+ * returns the queue length. Throws, keeping the queue as it was, when the
+ * device cannot read or write it.
+ */
 export async function addPending(l: Link, files: { path: string; file: Blob }[]): Promise<number> {
-  const byPath = new Map((await stored(l)).map((p) => [p.path, p]));
+  const added: StoredPending[] = [];
   for (const f of files) {
-    byPath.set(f.path, {
+    added.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       path: f.path,
       data: await f.file.arrayBuffer(),
       type: f.file.type,
     });
   }
-  await idbSet(pendingKey(l), [...byPath.values()]);
-  return byPath.size;
+  // Read and written in one transaction: a failed read writes nothing, and
+  // a concurrent `dropPending` cannot write back a queue without these files.
+  const next = await idbUpdate<StoredPending[]>(pendingKey(l), (now) => {
+    const byPath = new Map((now ?? []).map((p) => [p.path, p]));
+    for (const p of added) byPath.set(p.path, p);
+    return [...byPath.values()];
+  });
+  return next.length;
 }
 
-/** Removes sent files; returns what is left. */
+/**
+ * Removes files the repository now has (or refused for good); returns what
+ * is left. Throws, removing nothing, when the device cannot read the queue.
+ */
 export async function dropPending(l: Link, ids: ReadonlySet<string>): Promise<number> {
-  const left = (await stored(l)).filter((p) => !ids.has(p.id));
-  await idbSet(pendingKey(l), left);
+  const left = await idbUpdate<StoredPending[]>(pendingKey(l), (now) =>
+    (now ?? []).filter((p) => !ids.has(p.id)),
+  );
   return left.length;
 }
 

@@ -503,6 +503,10 @@ async function queueOffline(items: Picked[]): Promise<void> {
     l,
     items.map((i) => ({ path: i.path, file: i.file })),
   );
+  showWaiting(items);
+}
+
+function showWaiting(items: Picked[]): void {
   for (const it of items) setUpload(it.id, { status: "pending", note: "sent when back online" });
 }
 
@@ -512,11 +516,21 @@ async function queueOffline(items: Picked[]): Promise<void> {
  * files are kept on this device and sent when it comes back.
  */
 export function upload(picked: PickedFile[], dir = cwd.value): Promise<void> {
-  return uploadNow(picked, dir).then(() => undefined);
+  return uploadNow(picked, dir, false).then(() => undefined);
 }
 
-/** Like `upload`; true when the files were handled (sent, unchanged or refused), false when they wait for the network. */
-function uploadNow(picked: { path: string; file: Blob }[], dir: string): Promise<boolean> {
+/**
+ * Like `upload`. For each file, true once nothing is left to do for it: the
+ * repository has it (committed, or already there), or refuses it for good
+ * (invalid name, too large, ignored). Any other outcome, a failure included,
+ * is false. `fromQueue`: the files are already kept on this device (added
+ * offline), so a network loss leaves them where they are.
+ */
+function uploadNow(
+  picked: { path: string; file: Blob }[],
+  dir: string,
+  fromQueue: boolean,
+): Promise<boolean[]> {
   const items: Picked[] = picked.map((p) => ({
     id: ++uploadId,
     path: joinPath(dir, p.path.normalize("NFC")),
@@ -525,23 +539,38 @@ function uploadNow(picked: { path: string; file: Blob }[], dir: string): Promise
     file: p.file,
   }));
   uploads.value = [...uploads.value, ...items.map(({ file: _f, ...u }) => u)];
+  /** Files with an outcome shown (success or failure). */
   const final = new Set<number>();
+  /** Files with nothing left to do (see above). */
+  const finished = new Set<number>();
   const label = `Uploading ${items.length} file${items.length === 1 ? "" : "s"}`;
+  // Already kept on this device when they come from the queue.
+  const wait = async (waiting: Picked[]) =>
+    fromQueue ? showWaiting(waiting) : queueOffline(waiting);
+  const failed = (id: number, err: unknown) => {
+    final.add(id);
+    const note = describeError(err);
+    setUpload(id, {
+      status: "error",
+      note: fromQueue ? `${note} (kept on this device)` : note,
+    });
+  };
   return serial(label, async () => {
-    if (!online.value) {
-      await queueOffline(items);
-      return false;
-    }
     try {
-      await send();
-      return true;
+      if (!online.value) return await wait(items);
+      try {
+        await send();
+      } catch (err) {
+        if (!(err instanceof TypeError)) throw err;
+        online.value = false;
+        await wait(items.filter((i) => !final.has(i.id)));
+      }
     } catch (err) {
-      if (!(err instanceof TypeError)) throw err;
-      online.value = false;
-      await queueOffline(items.filter((i) => !final.has(i.id)));
-      return false;
+      // Shown on every file it stopped (and as a toast, by `serial`).
+      for (const it of items) if (!final.has(it.id)) failed(it.id, err);
+      throw err;
     }
-  }).then((ok) => ok ?? true);
+  }).then(() => items.map((it) => finished.has(it.id)));
 
   async function send(): Promise<void> {
     await loadEngine();
@@ -555,8 +584,10 @@ function uploadNow(picked: { path: string; file: Blob }[], dir: string): Promise
     const ignore = new Ignore(await ignoreText(s));
     const ready: (TreeChange & { id: number })[] = [];
     let next = 0;
+    /** Nothing left to do for this file: the repository has it, or refuses it for good. */
     const settle = (id: number, patch: Partial<UploadItem>) => {
       final.add(id);
+      finished.add(id);
       setUpload(id, patch);
     };
     const worker = async () => {
@@ -591,7 +622,8 @@ function uploadNow(picked: { path: string; file: Blob }[], dir: string): Promise
         } catch (err) {
           // The network went away: the whole batch waits for it.
           if (err instanceof TypeError) throw err;
-          settle(it.id, { status: "error", note: describeError(err) });
+          // Not sent: it stays queued if it was (GitHub may take it next time).
+          failed(it.id, err);
         }
       }
     };
@@ -603,29 +635,28 @@ function uploadNow(picked: { path: string; file: Blob }[], dir: string): Promise
     if (ready.length === 0) return;
     for (const c of ready) setUpload(c.id, { status: "committing" });
     const added = ready.filter((c) => !s.files.has(c.path)).length;
-    try {
-      await commit(
-        (now) =>
-          ready
-            .filter((c) => now.files.get(c.path)?.sha !== c.sha)
-            .map(({ path, sha, mode }) => ({ path, sha, ...(mode ? { mode } : {}) })),
-        message({ added, updated: ready.length - added }),
-      );
-      for (const c of ready) settle(c.id, { status: "done" });
-      const dirs = new Set(draftDirs.value);
-      for (const c of ready) for (const d of dirs) if (c.path.startsWith(`${d}/`)) dirs.delete(d);
-      draftDirs.value = dirs;
-    } catch (err) {
-      if (!(err instanceof TypeError))
-        for (const c of ready) settle(c.id, { status: "error", note: describeError(err) });
-      throw err;
-    }
+    // A failure here fails every file of the commit (see the caller).
+    await commit(
+      (now) =>
+        ready
+          .filter((c) => now.files.get(c.path)?.sha !== c.sha)
+          .map(({ path, sha, mode }) => ({ path, sha, ...(mode ? { mode } : {}) })),
+      message({ added, updated: ready.length - added }),
+    );
+    for (const c of ready) settle(c.id, { status: "done" });
+    const dirs = new Set(draftDirs.value);
+    for (const c of ready) for (const d of dirs) if (c.path.startsWith(`${d}/`)) dirs.delete(d);
+    draftDirs.value = dirs;
   }
 }
 
 let flushing = false;
 
-/** Sends the files added offline, once the network is back. */
+/**
+ * Sends the files added offline, once the network is back. A file leaves
+ * this device only once the repository has it (or refuses it for good);
+ * the others stay queued and are sent again at the next flush.
+ */
 export async function flushPending(): Promise<void> {
   const l = link.value;
   if (flushing || !l || !online.value || !remote.value) return;
@@ -636,8 +667,15 @@ export async function flushPending(): Promise<void> {
     if (list.length === 0) return;
     // The new rows of this upload replace the waiting ones.
     uploads.value = uploads.value.filter((u) => u.status !== "pending");
-    if (await uploadNow(list, "")) {
-      pendingCount.value = await dropPending(l, new Set(list.map((p) => p.id)));
+    const finished = await uploadNow(list, "", true);
+    const sent = new Set(list.filter((_, i) => finished[i]).map((p) => p.id));
+    if (sent.size > 0) {
+      try {
+        const left = await dropPending(l, sent);
+        if (link.value === l) pendingCount.value = left;
+      } catch {
+        // Still queued: sent again next time, and found unchanged.
+      }
     }
   } finally {
     flushing = false;

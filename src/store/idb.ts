@@ -29,3 +29,26 @@ function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T
 export const idbGet = <T>(key: string) => tx<T | undefined>("readonly", (s) => s.get(key));
 export const idbSet = (key: string, value: unknown) => tx("readwrite", (s) => s.put(value, key));
 export const idbDel = (key: string) => tx("readwrite", (s) => s.delete(key));
+
+/**
+ * Reads, changes and writes back one value in a single transaction: no other
+ * write (from this tab or another) lands in between, and a failed read
+ * writes nothing. Resolves once the new value is stored.
+ */
+export const idbUpdate = <T>(key: string, fn: (value: T | undefined) => T) =>
+  db().then(
+    (d) =>
+      new Promise<T>((resolve, reject) => {
+        const t = d.transaction(STORE, "readwrite");
+        const s = t.objectStore(STORE);
+        const get = s.get(key);
+        let next: T;
+        get.onsuccess = () => {
+          next = fn(get.result);
+          s.put(next, key);
+        };
+        t.oncomplete = () => resolve(next);
+        // A failed request aborts the whole transaction: nothing is written.
+        t.onabort = () => reject(t.error);
+      }),
+  );
