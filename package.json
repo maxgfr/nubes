@@ -18,8 +18,8 @@
   },
   "dependencies": {
     "@preact/signals": "2.11.2",
+    "age-encryption": "0.3.1",
     "fflate": "0.8.3",
-    "pqbox": "^1.1.0",
     "preact": "10.29.8"
   },
   "devDependencies": {

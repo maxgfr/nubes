@@ -268,7 +268,7 @@
       "nextBase": {}
     },
     {
-      "name": "encrypted folder: plain ids only (a file stored again under a new .pqbox blob is unchanged), a new file uploads, a remote deletion applies",
+      "name": "encrypted folder: plain ids only (a file stored again under a new .age blob is unchanged), a new file uploads, a remote deletion applies",
       "input": {
         "base": { "notes.md": { "sha": "P1", "size": 5 }, "old.txt": { "sha": "P3", "size": 2 } },
         "local": {

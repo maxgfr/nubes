@@ -21,25 +21,15 @@ opt-level = "z"
 lto = true
 panic = "abort"
 
-# Debug builds (tests and the CLI the integration tests drive) would spend
-# seconds in Argon2id (64 MiB) and the post-quantum KEM: optimize the crypto.
-[profile.dev.package.argon2]
+# Debug builds (tests) would spend tens of seconds in scrypt: optimize the crypto.
+[profile.dev.package.scrypt]
 opt-level = 3
 
-[profile.dev.package.blake2]
+[profile.dev.package.salsa20]
 opt-level = 3
 
-[profile.dev.package.libcrux-ml-kem]
+[profile.dev.package.sha2]
 opt-level = 3
 
-[profile.dev.package.p384]
-opt-level = 3
-
-[profile.dev.package.primeorder]
-opt-level = 3
-
-[profile.dev.package.chacha20]
-opt-level = 3
-
-[profile.dev.package.sha3]
+[profile.dev.package.pbkdf2]
 opt-level = 3

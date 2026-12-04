@@ -195,8 +195,8 @@ describe.skipIf(!has)("nubes CLI", () => {
     await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
     await nubes(a, ["sync"]); // the key is kept: no passphrase needed any more
     const stored = fake.files(repo);
-    expect(stored["taxes/2026.pdf.pqbox"]).toBeDefined();
-    expect(stored["taxes/2026.pdf.pqbox"]).not.toContain("secret");
+    expect(stored["taxes/2026.pdf.age"]).toBeDefined();
+    expect(stored["taxes/2026.pdf.age"]).not.toContain("secret");
     expect(stored["taxes/2026.pdf"]).toBeUndefined();
     expect(Object.keys(stored).some((p) => p.includes("credentials"))).toBe(false);
 
@@ -237,29 +237,42 @@ describe.skipIf(!has)("nubes CLI", () => {
     );
   });
 
-  test("a folder encrypted with age by an older nubes is refused, not taken for a plain one", async () => {
-    fake.push(repo, {
-      ".nubes/meta.json": '{"format":"nubes","version":2,"mode":"age"}',
-      ".nubes/key.age": "age-encryption.org/v1",
-      "a.txt.age": "age-encryption.org/v1",
-    });
+  test("a folder encrypted by nubes 2.0 (pqbox) is refused and left untouched, here and there", async () => {
+    const pqbox = {
+      ".nubes/meta.json": '{"format":"nubes","version":4,"mode":"pqbox"}\n',
+      ".nubes/key.json": '{"format":"nubes-key","version":1}\n',
+      ".nubes/manifest.json": '{"version":1,"files":{}}\n',
+      "notes.txt.pqbox": "sealed",
+    };
+    fake.push(repo, pqbox);
     const a = folder();
-    await expect(nubes(a, ["init", repo])).rejects.toThrow(/encrypted with age by an older nubes/);
+    write(a, "notes.txt", "plain");
+    await expect(nubes(a, ["init", repo])).rejects.toThrow(/pqbox/);
+    // A device that synced it before: its files stay, nothing is sent.
+    write(
+      a,
+      ".nubes/config.json",
+      JSON.stringify({ repo, branch: "main", prefix: "", device: "laptop" }),
+    );
+    await expect(nubes(a, ["sync"])).rejects.toThrow(/pqbox/);
+    expect(read(a, "notes.txt")).toBe("plain");
+    expect(fake.files(repo)).toEqual(pqbox);
+    expect(fake.commitCount(repo)).toBe(1);
   });
 
   test("a file that would pass 100 MB once encrypted is skipped, and the rest syncs", async () => {
     const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
     const a = folder();
     write(a, "small.txt", "fits");
-    // Under 100 MiB in clear, over it once sealed by pqbox.
+    // Under 100 MiB in clear, over it once sealed by age.
     write(a, "big.bin", "");
     truncateSync(join(a, "big.bin"), 100 * 1024 * 1024 - 1024);
     await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
     const out = await nubes(a, ["sync"]);
     expect(out).toContain("big.bin: skipped, too large for GitHub");
     const stored = Object.keys(fake.files(repo));
-    expect(stored).toContain("small.txt.pqbox");
-    expect(stored).not.toContain("big.bin.pqbox");
+    expect(stored).toContain("small.txt.age");
+    expect(stored).not.toContain("big.bin.age");
   });
 
   test("push and pull go one way; restore brings back an old version", async () => {
@@ -454,14 +467,14 @@ describe.skipIf(!has)("nubes CLI with a pool of repositories", () => {
     write(a, "a.txt", "secret one");
     await nubes(a, ["init", name, "--encrypt"], "laptop", "test-token", pass);
     await nubes(a, ["sync"]);
-    expect(fake.files(member(1))["a.txt.pqbox"]).not.toContain("secret");
+    expect(fake.files(member(1))["a.txt.age"]).not.toContain("secret");
     fake.setSize(member(1), 6 * 1024 ** 3);
     write(a, "b.txt", "secret two");
     await nubes(a, ["sync"]);
     const two = fake.files(member(2));
-    expect(two[".nubes/key.json"]).toBe(fake.files(member(1))[".nubes/key.json"] as string);
-    expect(two["b.txt.pqbox"]).toBeDefined();
-    expect(two["b.txt.pqbox"]).not.toContain("secret");
+    expect(two[".nubes/key.age"]).toBe(fake.files(member(1))[".nubes/key.age"] as string);
+    expect(two["b.txt.age"]).toBeDefined();
+    expect(two["b.txt.age"]).not.toContain("secret");
 
     const b = folder();
     await nubes(b, ["init", name], "desk", "test-token", pass);
