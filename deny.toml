@@ -34,6 +34,12 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# BSL-1.0 (Boost: permissive, OSI approved, no attribution needed in binaries) is allowed for this
+# crate only: xxhash-rust, which notify 9 (the CLI's file watcher) uses to hash file contents.
+[[licenses.exceptions]]
+crate = "xxhash-rust"
+allow = ["BSL-1.0"]
+
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
