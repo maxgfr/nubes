@@ -52,6 +52,36 @@ test("files added offline wait on the device and are sent when the network is ba
   await expect(page.getByText("All uploads saved")).toBeVisible();
 });
 
+test("files added offline stay on the device when GitHub refuses them, and are sent later", async ({
+  page,
+  gh,
+}) => {
+  gh.push("octo/files", { "notes/a.txt": "A" });
+  await signIn(page);
+  await goOffline(page);
+  await page
+    .locator("input[type=file]:not([webkitdirectory]):not([capture])")
+    .setInputFiles([{ name: "offline.txt", mimeType: "text/plain", buffer: Buffer.from("kept") }]);
+  await expect(page.getByText("1 waiting to upload")).toBeVisible();
+
+  // Back online, but GitHub fails the commit.
+  const refuse = (route: Route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 500, body: JSON.stringify({ message: "Server Error" }) })
+      : route.fallback();
+  await page.route("https://api.github.com/repos/*/*/git/commits", refuse);
+  await goOnline(page);
+  await expect(page.getByText(/kept on this device/)).toBeVisible();
+  await expect(page.getByText("1 waiting to upload")).toBeVisible();
+  expect(gh.files("octo/files")["offline.txt"]).toBeUndefined();
+
+  // The next flush sends it.
+  await page.unroute("https://api.github.com/repos/*/*/git/commits", refuse);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(() => gh.files("octo/files")["offline.txt"]).toBe("kept");
+  await expect(page.getByText("1 waiting to upload")).toHaveCount(0);
+});
+
 test("a folder kept offline is stored on the device and opens without a network", async ({
   page,
   gh,
