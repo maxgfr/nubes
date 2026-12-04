@@ -465,7 +465,11 @@ export function Settings(props: { onClose: () => void }) {
           <div class="row between">
             <span>
               <b>Encrypted end to end.</b>{" "}
-              <span class="muted">File names are visible on GitHub, their contents are not.</span>
+              <span class="muted">
+                File names are visible on GitHub, their contents are not: each file is sealed with
+                pqbox's post-quantum hybrid encryption (ML-KEM-1024 + P-384, XChaCha20-Poly1305),
+                and the folder's key is locked by your passphrase (Argon2id).
+              </span>
             </span>
             {!locked.value && (
               <button

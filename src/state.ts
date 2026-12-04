@@ -20,7 +20,7 @@ import {
 } from "./engine";
 import { GitHub, GitHubError, type TreeChange } from "./github/client";
 import { DEFAULT_MAX_SIZE, Pool } from "./github/pool";
-import { LockedError, type RemoteState } from "./github/repo";
+import type { RemoteState } from "./github/repo";
 import {
   addPending,
   clearPinCache,
@@ -140,8 +140,7 @@ async function restoreKey(l: Link): Promise<void> {
     const { cipherFor } = await import("./crypto");
     keep(l, await cipherFor(secret), false);
   } catch {
-    // Kept, not forgotten: a key this version cannot read (one saved by
-    // nubes 2.0 for a pqbox folder) is still the only copy on this device.
+    forgetKey(l);
   }
 }
 
@@ -516,11 +515,7 @@ export function upload(picked: PickedFile[], dir = cwd.value): Promise<void> {
   return uploadNow(picked, dir).then(() => undefined);
 }
 
-/**
- * Like `upload`; true when the files were handled (sent, unchanged or
- * refused one by one), false when they still wait: for the network, or
- * because the folder could not take them (locked, unreadable, an error).
- */
+/** Like `upload`; true when the files were handled (sent, unchanged or refused), false when they wait for the network. */
 function uploadNow(picked: { path: string; file: Blob }[], dir: string): Promise<boolean> {
   const items: Picked[] = picked.map((p) => ({
     id: ++uploadId,
@@ -541,16 +536,12 @@ function uploadNow(picked: { path: string; file: Blob }[], dir: string): Promise
       await send();
       return true;
     } catch (err) {
-      if (!(err instanceof TypeError)) {
-        for (const i of items)
-          if (!final.has(i.id)) setUpload(i.id, { status: "error", note: describeError(err) });
-        throw err;
-      }
+      if (!(err instanceof TypeError)) throw err;
       online.value = false;
       await queueOffline(items.filter((i) => !final.has(i.id)));
       return false;
     }
-  }).then((ok) => ok ?? false);
+  }).then((ok) => ok ?? true);
 
   async function send(): Promise<void> {
     await loadEngine();
@@ -561,8 +552,6 @@ function uploadNow(picked: { path: string; file: Blob }[], dir: string): Promise
       await r.ensureMeta(s);
       s = await r.state();
     }
-    // Locked: the whole batch waits (files queued offline stay queued).
-    if (s.encrypted && !r.cipher) throw new LockedError();
     const ignore = new Ignore(await ignoreText(s));
     const ready: (TreeChange & { id: number })[] = [];
     let next = 0;

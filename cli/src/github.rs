@@ -17,8 +17,8 @@ use crate::crypt::Cipher;
 
 pub const API: &str = "https://api.github.com";
 pub const META_PATH: &str = ".nubes/meta.json";
-/// FORMAT.md version of an encrypted folder.
-const AGE_FORMAT_VERSION: u32 = 2;
+/// FORMAT.md version of an encrypted folder (pqbox), a member of a pool included.
+const ENCRYPTED_FORMAT_VERSION: u32 = 4;
 /// FORMAT.md version of a member of a pool (plain or encrypted).
 pub const POOL_FORMAT_VERSION: u32 = 3;
 const BODY_LIMIT: u64 = 256 * 1024 * 1024;
@@ -583,14 +583,16 @@ pub struct RemoteFile {
 
 /// nubes' own files, at the top of the nubes folder (the prefix).
 pub const OWN_DIR: &str = ".nubes/";
-/// An encrypted folder's key, encrypted with its passphrase. Its presence makes the folder encrypted.
-pub const KEY_FILE: &str = ".nubes/key.age";
-/// The key file of a folder encrypted by nubes 2.0 (pqbox, FORMAT.md version
-/// 4). This version cannot read such a folder: it refuses it rather than take
-/// its sealed files for plain ones (and sync plain files next to them).
-const PQBOX_KEY_FILE: &str = ".nubes/key.json";
-/// What each `<path>.age` holds: `{ plainSha, size, blobSha }`.
+/// An encrypted folder's key, locked by its passphrase. Its presence makes the folder encrypted.
+pub const KEY_FILE: &str = ".nubes/key.json";
+/// Suffix of each file of an encrypted folder: `<path>.pqbox`, a pqbox sealed box.
+pub const SEALED_SUFFIX: &str = ".pqbox";
+/// What each `<path>.pqbox` holds: `{ plainSha, size, blobSha }`.
 pub const MANIFEST_FILE: &str = ".nubes/manifest.json";
+/// The only manifest version this build reads.
+const MANIFEST_VERSION: u32 = 1;
+/// An encrypted folder of format version 2 (age), no longer read.
+const LEGACY_KEY_FILE: &str = ".nubes/key.age";
 const FOLDER_META: &str = ".nubes/meta.json";
 
 /// One file of an encrypted folder, as the manifest records it.
@@ -600,7 +602,7 @@ pub struct Sealed {
     /// The git blob id of the plain content (what the engine compares).
     pub plain_sha: String,
     pub size: u64,
-    /// The blob that stores it, encrypted, as `<path>.age`.
+    /// The blob that stores it, encrypted, as `<path>.pqbox`.
     pub blob_sha: String,
 }
 
@@ -613,7 +615,7 @@ pub struct Manifest {
 }
 
 /// The branch as seen by nubes: files under the prefix, relative to it.
-/// In an encrypted folder, paths lose their `.age` and ids are those of the
+/// In an encrypted folder, paths lose their `.pqbox` and ids are those of the
 /// plain content, so the engine sees the same thing in both modes.
 #[derive(Debug, Default)]
 pub struct RemoteState {
@@ -625,7 +627,7 @@ pub struct RemoteState {
     pub has_meta: bool,
     /// The blob of `.nubes/meta.json` at the repository root.
     pub meta_blob: Option<String>,
-    /// Whether the folder is encrypted (it has `.nubes/key.age`).
+    /// Whether the folder is encrypted (it has `.nubes/key.json`).
     pub encrypted: bool,
     pub key_blob: Option<String>,
     pub manifest: Manifest,
@@ -683,21 +685,24 @@ impl<'a> Remote<'a> {
         r
     }
 
-    /// FORMAT.md's `.nubes/meta.json`: version 3 for a member of a pool.
-    fn meta(&self, recipient: Option<&str>) -> Value {
+    /// FORMAT.md's `.nubes/meta.json`: version 3 for a member of a pool,
+    /// 4 for an encrypted folder (with its public key).
+    fn meta(&self, public_key: Option<&str>) -> Value {
         let mut m = json!({
             "format": "nubes",
-            "version": if recipient.is_some() { AGE_FORMAT_VERSION } else { nubes_core::FORMAT_VERSION },
-            "mode": if recipient.is_some() { "age" } else { "plain" },
+            "version": nubes_core::FORMAT_VERSION,
+            "mode": if public_key.is_some() { "pqbox" } else { "plain" },
         });
-        if let Some(r) = recipient {
-            m["recipient"] = json!(r);
-        }
         if let Some((pool, index)) = &self.pool {
             m["version"] = json!(POOL_FORMAT_VERSION);
             m["pool"] = json!(pool.name);
             m["index"] = json!(index);
             m["maxSize"] = json!(pool.max_size);
+        }
+        if let Some(k) = public_key {
+            m["version"] = json!(ENCRYPTED_FORMAT_VERSION);
+            m["suite"] = json!("pqbox-max");
+            m["publicKey"] = json!(k);
         }
         m["createdAt"] = json!(crate::util::now_rfc3339());
         m
@@ -724,10 +729,10 @@ impl<'a> Remote<'a> {
         }
     }
 
-    /// Where a file is stored in the repository (`.age` added in an encrypted folder).
+    /// Where a file is stored in the repository (`.pqbox` added in an encrypted folder).
     pub fn stored_path(&self, path: &str) -> String {
         if self.encrypted.get() {
-            format!("{}.age", self.repo_path(path))
+            format!("{}{SEALED_SUFFIX}", self.repo_path(path))
         } else {
             self.repo_path(path)
         }
@@ -739,6 +744,12 @@ impl<'a> Remote<'a> {
         }
         let m: Manifest =
             serde_json::from_slice(&self.gh.blob(&self.full, sha)?).context("invalid manifest")?;
+        if m.version != MANIFEST_VERSION {
+            bail!(
+                "unsupported .nubes/manifest.json (version {}): this folder was written by another version of nubes",
+                m.version
+            );
+        }
         self.manifests
             .borrow_mut()
             .insert(sha.to_string(), m.clone());
@@ -769,13 +780,10 @@ impl<'a> Remote<'a> {
             let p = format!("{strip}{p}");
             entries.iter().find(|e| e.path == p).map(|e| e.sha.clone())
         };
-        if find(PQBOX_KEY_FILE).is_some() {
-            bail!(
-                "{} was encrypted by nubes 2.0 (pqbox format), which this version cannot open yet; nothing was changed in it",
-                self.full
-            );
-        }
         s.key_blob = find(KEY_FILE);
+        if s.key_blob.is_none() && find(LEGACY_KEY_FILE).is_some() {
+            bail!("this folder was encrypted with age by an older nubes, which is no longer supported: create a new encrypted folder and copy the files there");
+        }
         s.encrypted = s.key_blob.is_some();
         if s.encrypted {
             if let Some(m) = find(MANIFEST_FILE) {
@@ -810,7 +818,7 @@ impl<'a> Remote<'a> {
                 continue;
             }
             let sealed = rel
-                .strip_suffix(".age")
+                .strip_suffix(SEALED_SUFFIX)
                 .and_then(|p| s.manifest.files.get(p).map(|m| (p, m)))
                 .filter(|(_, m)| m.blob_sha == e.sha);
             let Some((path, m)) = sealed else {
@@ -895,15 +903,15 @@ impl<'a> Remote<'a> {
                 state.files.len()
             );
         }
-        let c = Cipher::generate();
-        self.seal(&state, &c.lock(passphrase)?, &c.recipient())?;
+        let c = Cipher::generate()?;
+        self.seal(&state, &c.lock(passphrase)?, &c.public_key())?;
         crate::creds::store_key(&self.key_id.0, &self.key_id.1, &c.secret())?;
         self.set_cipher(Cipher::parse(&c.secret())?);
         Ok(c)
     }
 
     /// Makes a new, empty member of an encrypted pool encrypted with the
-    /// pool's key: the same `key.age` (locked by the same passphrase).
+    /// pool's key: the same `key.json` (locked by the same passphrase).
     pub fn adopt_key(&self, key_file: &[u8], secret: &str) -> Result<()> {
         let mut state = self.state()?;
         if self.ensure_meta(&state)? {
@@ -917,18 +925,18 @@ impl<'a> Remote<'a> {
                     self.full
                 );
             }
-            self.seal(&state, key_file, &c.recipient())?;
+            self.seal(&state, key_file, &c.public_key())?;
         }
         self.encrypted.set(true);
         self.set_cipher(c);
         Ok(())
     }
 
-    /// Commits the key file and the age meta.json.
-    fn seal(&self, state: &RemoteState, key_file: &[u8], recipient: &str) -> Result<()> {
+    /// Commits the key file and the encrypted folder's meta.json.
+    fn seal(&self, state: &RemoteState, key_file: &[u8], public_key: &str) -> Result<()> {
         let meta = format!(
             "{}\n",
-            serde_json::to_string_pretty(&self.meta(Some(recipient)))?
+            serde_json::to_string_pretty(&self.meta(Some(public_key)))?
         );
         let changes = [
             Change {
@@ -1018,16 +1026,16 @@ impl<'a> Remote<'a> {
     }
 
     /// Commits `changes` (nubes paths, plain ids) on `state`; `RefMoved` if the branch moved.
-    /// In an encrypted folder, files go to `<path>.age` and the manifest follows in the same commit.
+    /// In an encrypted folder, files go to `<path>.pqbox` and the manifest follows in the same commit.
     pub fn commit(&self, changes: &[Change], message: &str, state: &RemoteState) -> Result<String> {
         let head = state.head.as_deref().context("empty repository")?;
         let tree = state.tree.as_deref().context("empty repository")?;
         let mut out: Vec<Change> = Vec::new();
         if state.encrypted {
             let mut manifest = state.manifest.clone();
-            manifest.version = 1;
+            manifest.version = MANIFEST_VERSION;
             for c in changes {
-                let path = format!("{}.age", self.repo_path(&c.path));
+                let path = format!("{}{SEALED_SUFFIX}", self.repo_path(&c.path));
                 match &c.sha {
                     None => {
                         manifest.files.remove(&c.path);

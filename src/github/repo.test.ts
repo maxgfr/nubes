@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createFakeGitHub } from "../../test/fake-github";
 import { GitHub, GitHubError, RefMovedError, toBase64 } from "./client";
-import { META_PATH, NewerFormatError, Remote } from "./repo";
+import { META_PATH, Remote } from "./repo";
 
 function setup(prefix = "") {
   const fake = createFakeGitHub();
@@ -61,19 +61,6 @@ describe("Remote", () => {
     await remote.apply(() => [{ path: "docs/a.txt", sha: null }], "rm a");
     expect(fake.files("octo/files")["docs/a.txt"]).toBeUndefined();
     expect(fake.commitCount("octo/files")).toBe(before + 1);
-  });
-
-  test("a folder encrypted by nubes 2.0 (pqbox) is refused, never read as plain", async () => {
-    const { fake, remote } = setup();
-    fake.push("octo/files", {
-      ".nubes/meta.json": '{"format":"nubes","version":4,"mode":"pqbox"}\n',
-      ".nubes/key.json": '{"format":"nubes-key","version":1}\n',
-      "a.txt.pqbox": "sealed",
-    });
-    const before = fake.commitCount("octo/files");
-    await expect(remote.state()).rejects.toBeInstanceOf(NewerFormatError);
-    await expect(remote.ensureMeta()).rejects.toBeInstanceOf(NewerFormatError);
-    expect(fake.commitCount("octo/files")).toBe(before);
   });
 
   test("a prefix keeps nubes inside a sub-folder", async () => {

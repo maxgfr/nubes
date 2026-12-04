@@ -106,24 +106,13 @@ const keyName = (l: Link) => `${KEY_PREFIX}${l.repo}#${l.branch}#${l.prefix}`;
 /**
  * The key of an encrypted folder, kept like the token: in localStorage when
  * the user stays signed in, else for this tab only. (The key, not the
- * passphrase: the passphrase may be used elsewhere, and scrypt runs once.)
+ * passphrase: the passphrase may be used elsewhere, and Argon2id runs once.)
  */
 export function loadKey(l: Link): string | null {
   return storage("local")?.getItem(keyName(l)) ?? storage("session")?.getItem(keyName(l)) ?? null;
 }
 
-/**
- * Where a key saved by nubes 2.0 (a pqbox key pair, JSON) is set aside
- * rather than overwritten. Under the same prefix: a sign-out removes it too.
- */
-const pqboxKeyName = (l: Link) => `${KEY_PREFIX}pqbox:${l.repo}#${l.branch}#${l.prefix}`;
-
 export function saveKey(l: Link, secret: string, remember: boolean): void {
-  for (const kind of ["local", "session"] as const) {
-    const s = storage(kind);
-    const old = s?.getItem(keyName(l));
-    if (old?.trimStart().startsWith("{") && old !== secret) s?.setItem(pqboxKeyName(l), old);
-  }
   storage("local")?.removeItem(keyName(l));
   storage("session")?.removeItem(keyName(l));
   storage(remember ? "local" : "session")?.setItem(keyName(l), secret);

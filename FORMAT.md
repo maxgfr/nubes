@@ -1,4 +1,4 @@
-# nubes repository format (version 3)
+# nubes repository format (version 4)
 
 A nubes folder is a branch of a GitHub repository, optionally restricted to a
 sub-folder (the *prefix*). Nothing in it is specific to nubes except one file:
@@ -20,33 +20,57 @@ Anything else in a tree is never written to disk (`unsafePath` skip). Paths
 under `.nubes/` at the top of the nubes folder (the prefix, or the
 repository root) are nubes' own and are never synced.
 
-## Encrypted folders (version 2, `"mode": "age"`)
+## Encrypted folders (version 4, `"mode": "pqbox"`)
 
-A nubes folder can be encrypted end to end with [age](https://age-encryption.org).
-It is chosen when the folder is created, and only for an empty folder; a
-plain folder is never converted (create a new repository, or a new folder
-`owner/repo:folder`, and copy the files there). A folder is encrypted when
-it holds `.nubes/key.age`:
+A nubes folder can be encrypted end to end with
+[pqbox](https://github.com/maxgfr/pqbox) and its default suite `pqbox-max`
+(post-quantum hybrid: ML-KEM-1024 + ECDH P-384). It is chosen when the folder
+is created, and only for an empty folder; a plain folder is never converted
+(create a new repository, or a new folder `owner/repo:folder`, and copy the
+files there). A folder is encrypted when it holds `.nubes/key.json`:
 
 ```
-<folder>/.nubes/meta.json      { "format": "nubes", "version": 2, "mode": "age", "recipient": "age1…", "createdAt": … }
-<folder>/.nubes/key.age        the folder's X25519 identity (AGE-SECRET-KEY-1…), encrypted with the passphrase (scrypt, work factor 18)
+<folder>/.nubes/meta.json      { "format": "nubes", "version": 4, "mode": "pqbox", "suite": "pqbox-max", "publicKey": "<base64>", "createdAt": … }
+<folder>/.nubes/key.json       the folder's key pair, locked by the passphrase (below)
 <folder>/.nubes/manifest.json  { "version": 1, "files": { "<path>": { "plainSha", "size", "blobSha" } } }
-<folder>/<path>.age            each file, encrypted to the identity's recipient
+<folder>/<path>.pqbox          each file: a pqbox sealed box to the folder's public key
 ```
 
+- **Files.** Each file is a pqbox sealed box (`pqbox-max`): a fresh KEM
+  encapsulation to the folder's public key (ML-KEM-1024 + ECDH P-384,
+  combined with SHA3-256), HKDF-SHA-256, then XChaCha20-Poly1305. A sealed
+  file is the plain size plus 1,711 bytes.
+- **Key file.** `key.json` is
+
+  ```
+  { "format": "nubes-key", "version": 1, "salt": "<base64, 16 bytes>", "key": "<base64>" }
+  ```
+
+  `key` is a pqbox AEAD ciphertext (XChaCha20-Poly1305, associated data
+  `nubes/v1/key-file`) of `{ "secretKey": "<base64>", "publicKey": "<base64>" }`
+  (the pqbox KEM key pair), under the key
+  `HKDF-SHA-256(Argon2id(passphrase, salt), info = "nubes/v1/folder-key")`.
+  Argon2id is pqbox's `password::derive_key` (`passwordDeriveKey` in the web
+  app) with the costs of key file version 1: 64 MiB, 3 passes, 1 lane. The
+  costs belong to the version and are never read from the file: other costs
+  mean a new version. A `key.json` of another format or version is refused.
 - Only the contents are encrypted: paths, sizes and dates stay visible.
 - `plainSha` is the git blob id of the plain content. The engine compares
   these ids, as in a plain folder; the planner does not change.
 - Encryption is not deterministic, so the same content stored again gets a
   new `blobSha`. The manifest records it so that unchanged content is never
   encrypted or uploaded again (a move reuses the blob).
-- The manifest is written in the same commit as the files. A `<path>.age`
+- The manifest is written in the same commit as the files. A `<path>.pqbox`
   whose blob is not the manifest's (written by something else than nubes),
   and any other file, are left alone.
-- Each device asks the passphrase once and keeps the identity: the CLI in the
-  macOS Keychain or a 0600 file next to its credentials, the web app like its
-  token (localStorage when signed in to stay, else the tab's session).
+- Each device asks the passphrase once and keeps the secret key: the CLI in
+  the macOS Keychain or a 0600 file next to its credentials (base64url), the
+  web app like its token (localStorage when signed in to stay, else the tab's
+  session), with the public key.
+- `manifest.json` of another version than 1 is refused.
+- Version 2 (age, X25519) is no longer read: a folder that holds
+  `.nubes/key.age` and no `key.json` is refused with a message, never taken
+  for a plain folder.
 
 ## Pools (version 3)
 
@@ -56,7 +80,7 @@ the web app). nubes creates them, private, as they fill up. Each member is a
 whole repository (no prefix) on its default branch, and says it belongs:
 
 ```
-<name>-<n>/.nubes/meta.json   { "format": "nubes", "version": 3, "mode": "plain" | "age", "pool": "<name>", "index": n, "maxSize": <bytes>, "createdAt": …, "recipient"?: … }
+<name>-<n>/.nubes/meta.json   { "format": "nubes", "version": 3, "mode": "plain", "pool": "<name>", "index": n, "maxSize": <bytes>, "createdAt": … }
 ```
 
 - **Members** are numbered from 1 without gaps. A client knows the members it
@@ -82,10 +106,11 @@ whole repository (no prefix) on its default branch, and says it belongs:
   and those that only lose some last, each fast-forward only. If one of them
   moved meanwhile, the client reads every member again and plans again: what
   was already committed then looks the same on both sides.
-- **Encryption**: the whole pool or none of it. The first member's
-  `key.age` is copied into every new member (same identity, same
-  passphrase), each member has its own `manifest.json`. A device keeps one
-  key for the pool.
+- **Encryption**: the whole pool or none of it. An encrypted member's
+  meta.json says `"version": 4, "mode": "pqbox"` with the public key, next
+  to its pool fields. The first member's `key.json` is copied into every new
+  member (same key pair, same passphrase), each member has its own
+  `manifest.json`. A device keeps one key for the pool.
 
 ## Local state (CLI: `<folder>/.nubes/`, web: IndexedDB)
 

@@ -29,8 +29,8 @@ existing repository, Contents read/write on it is enough. The token can also
 come from `NUBES_TOKEN` or from `gh auth token`. Every device runs `nubes
 init` with the same name to see the same files.
 
-`nubes init photos --encrypt` (or `owner/repo --encrypt`) creates a folder encrypted end to end (new,
-empty folders only). It asks for a passphrase. In an encrypted folder, run
+`nubes init photos --encrypt` (or `owner/repo --encrypt`) creates a folder encrypted end to end
+with pqbox, post-quantum (new, empty folders only). It asks for a passphrase. In an encrypted folder, run
 `nubes unlock` once per device (or set `NUBES_PASSPHRASE`); never print or
 store the passphrase yourself.
 
@@ -54,7 +54,7 @@ store the passphrase yourself.
 - Deleted on one side but edited on the other: the edit wins.
 - `.nubesignore` (gitignore syntax) excludes files; `.nubes/`, `.git/` and
   `.DS_Store` are always excluded.
-- GitHub refuses files over 100 MB (32 KB less in an encrypted folder);
+- GitHub refuses files over 100 MB (4 KB less in an encrypted folder);
   nubes skips them and says so, it never splits them. `nubes status` also
   shows each repository's size (or warns when a single repository passes
   1 GB: GitHub recommends under 5 GB).
