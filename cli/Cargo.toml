@@ -26,7 +26,7 @@ notify = { version = "9", default-features = false, features = ["macos_fsevent"]
 # Cryptography: pqbox (pqbox-max sealed boxes, XChaCha20-Poly1305, Argon2id
 # key derivation, HKDF-SHA-256) and the operating system's CSPRNG. Only the
 # pqbox-max suite and Argon2id are compiled (1.2 for the cargo features).
-pqbox = { version = "1.2", default-features = false, features = ["suite-max", "password"] }
+pqbox = { version = "1.2.1", default-features = false, features = ["suite-max", "password"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 rand_core = "0.10"
 zeroize = "1"
