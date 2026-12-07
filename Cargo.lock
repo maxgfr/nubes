@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "nubes-cli"
-version = "2.0.4"
+version = "2.0.5"
 dependencies = [
  "anyhow",
  "base64",
