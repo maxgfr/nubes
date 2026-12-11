@@ -18,13 +18,13 @@
   },
   "dependencies": {
     "@preact/signals": "2.11.4",
-    "fflate": "0.8.3",
+    "fflate": "0.8.4",
     "pqbox": "^1.4.0",
-    "preact": "11.2.0"
+    "preact": "11.3.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
-    "@playwright/test": "1.65.1",
+    "@biomejs/biome": "2.6.10",
+    "@playwright/test": "1.65.2",
     "@types/bun": "1.4.5",
     "typescript": "7.0.2"
   }
