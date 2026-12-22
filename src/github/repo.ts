@@ -103,11 +103,11 @@ export class LockedError extends Error {
   }
 }
 
-/** A folder this device knows as encrypted has no key file any more. */
+/** A folder known as encrypted has no key file any more, in `repo`. */
 export class NoLongerEncryptedError extends Error {
-  constructor() {
+  constructor(repo: string) {
     super(
-      "This folder was encrypted and its .nubes/key.json is no longer in the repository: nothing was sent. Restore that file from the repository's history. If you made the folder again without encryption on purpose, sign out, then link it again.",
+      `This folder was encrypted and its .nubes/key.json is no longer in the repository ${repo}: nothing was sent. Restore that file from the repository's history. If you made the folder again without encryption on purpose, sign out, then link it again.`,
     );
     this.name = "NoLongerEncryptedError";
   }
@@ -121,6 +121,12 @@ export class Remote {
   cipher: Cipher | null = null;
   /** Whether the last state read was of an encrypted folder. */
   encrypted = false;
+  /**
+   * The folder is known as encrypted (this device's link, its pool, or a
+   * state read before): {@link put} and {@link commit} then refuse to write
+   * in clear, whatever the state they are given says.
+   */
+  mustBeEncrypted = false;
   /** Plain id → stored id and size, for content seen or uploaded. */
   readonly #known = new Map<string, { blob: string; size: number }>();
   readonly #manifests = new Map<string, Manifest>();
@@ -182,7 +188,10 @@ export class Remote {
       throw new Error(
         "This folder was encrypted with age by an older nubes, which is no longer supported: create a new encrypted folder and copy the files there.",
       );
+    // The manifest is only written next to a key file: it was deleted.
+    if (!keyBlob && find(MANIFEST_FILE)) throw new NoLongerEncryptedError(full);
     const encrypted = keyBlob !== null;
+    if (encrypted) this.mustBeEncrypted = true;
     const manifestBlob = encrypted ? find(MANIFEST_FILE) : null;
     const manifest: Manifest = manifestBlob
       ? await this.#manifest(manifestBlob)
@@ -308,6 +317,7 @@ export class Remote {
       );
     const cipher = await newCipher();
     await this.#seal(state, await lockKey(cipher, passphrase), cipher.publicKey);
+    this.mustBeEncrypted = true;
     this.cipher = cipher;
     return cipher;
   }
@@ -328,17 +338,18 @@ export class Remote {
       await this.#seal(state, keyFile, cipher.publicKey);
     }
     this.encrypted = true;
+    this.mustBeEncrypted = true;
     this.cipher = cipher;
   }
 
-  /** Commits the key file and the encrypted folder's meta.json. */
+  /** Commits the key file and the encrypted folder's meta.json (not content: no guard). */
   async #seal(state: RemoteState, keyFile: Uint8Array, publicKey: string): Promise<void> {
     const { full } = this.target;
-    await this.commit(
+    await this.#write(
       [
-        { path: KEY_FILE, sha: await this.gh.createBlob(full, keyFile) },
+        { path: this.full(KEY_FILE), sha: await this.gh.createBlob(full, keyFile) },
         {
-          path: META_PATH,
+          path: this.full(META_PATH),
           sha: await this.gh.createBlob(full, enc.encode(this.metaText(publicKey))),
         },
       ],
@@ -352,6 +363,12 @@ export class Remote {
     return this.cipher;
   }
 
+  /** Throws if writing on `state` would send content of an encrypted folder in clear. */
+  #refuseClear(state: RemoteState): void {
+    if (!state.encrypted && (this.mustBeEncrypted || this.cipher))
+      throw new NoLongerEncryptedError(this.target.full);
+  }
+
   /** Whether content `sha` (plain id) is already stored. */
   has(sha: string, state: RemoteState): boolean {
     return state.encrypted
@@ -361,6 +378,7 @@ export class Remote {
 
   /** Stores content whose plain id is `sha` (encrypted in an encrypted folder). */
   async put(data: Uint8Array, sha: string, state: RemoteState): Promise<void> {
+    this.#refuseClear(state);
     if (this.has(sha, state)) return;
     const { full } = this.target;
     if (!state.encrypted) {
@@ -400,9 +418,8 @@ export class Remote {
    * follows in the same commit.
    */
   async commit(changes: TreeChange[], message: string, state: RemoteState): Promise<string> {
-    const { full, branch } = this.target;
-    const { head, tree } = state;
-    if (!head || !tree) throw new Error("empty repository");
+    this.#refuseClear(state);
+    const { full } = this.target;
     let out: TreeChange[];
     if (state.encrypted) {
       const files = { ...state.manifest?.files };
@@ -429,6 +446,14 @@ export class Remote {
     } else {
       out = changes.map((c) => ({ ...c, path: this.full(c.path) }));
     }
+    return this.#write(out, message, state);
+  }
+
+  /** Commits `out` (repository paths, stored ids) on `state`. */
+  async #write(out: TreeChange[], message: string, state: RemoteState): Promise<string> {
+    const { full, branch } = this.target;
+    const { head, tree } = state;
+    if (!head || !tree) throw new Error("empty repository");
     const newTree = await this.gh.createTree(full, tree, out);
     if (newTree === tree) return head;
     const commit = await this.gh.createCommit(full, message, newTree, [head]);

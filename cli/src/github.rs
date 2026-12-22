@@ -637,6 +637,11 @@ pub struct RemoteState {
     pub foreign: Vec<String>,
 }
 
+/// A folder known as encrypted has no key file any more, in `repo`.
+pub fn no_longer_encrypted(repo: &str) -> anyhow::Error {
+    anyhow::anyhow!("this folder was encrypted and its .nubes/key.json is no longer in the repository {repo}: nothing was sent. Restore that file from the repository's history. If you made the folder again without encryption on purpose, run `nubes lock`, delete the local .nubes folder and run `nubes init` again")
+}
+
 pub struct Remote<'a> {
     pub gh: &'a GitHub,
     pub full: String,
@@ -649,6 +654,10 @@ pub struct Remote<'a> {
     pool: Option<(PoolConfig, u32)>,
     cipher: RefCell<Option<Cipher>>,
     encrypted: Cell<bool>,
+    /// The folder is known as encrypted (this device's config or key, its
+    /// pool, or a state read before): `put` and `commit` then refuse to write
+    /// in clear, whatever the state they are given says.
+    must_be_encrypted: Cell<bool>,
     /// Plain id → (stored id, size), for content seen or uploaded in this run.
     known: RefCell<HashMap<String, (String, u64)>>,
     manifests: RefCell<HashMap<String, Manifest>>,
@@ -670,6 +679,7 @@ impl<'a> Remote<'a> {
             pool: None,
             cipher: RefCell::new(None),
             encrypted: Cell::new(false),
+            must_be_encrypted: Cell::new(false),
             known: RefCell::new(HashMap::new()),
             manifests: RefCell::new(HashMap::new()),
         }
@@ -785,7 +795,12 @@ impl<'a> Remote<'a> {
             bail!("this folder was encrypted with age by an older nubes, which is no longer supported: create a new encrypted folder and copy the files there");
         }
         s.encrypted = s.key_blob.is_some();
+        // The manifest is only written next to a key file: it was deleted.
+        if !s.encrypted && find(MANIFEST_FILE).is_some() {
+            return Err(no_longer_encrypted(&self.full));
+        }
         if s.encrypted {
+            self.must_be_encrypted.set(true);
             if let Some(m) = find(MANIFEST_FILE) {
                 s.manifest = self.manifest(&m)?;
             }
@@ -864,6 +879,19 @@ impl<'a> Remote<'a> {
         *self.cipher.borrow_mut() = Some(c);
     }
 
+    /// From now on, nothing is written here in clear.
+    pub fn require_encrypted(&self) {
+        self.must_be_encrypted.set(true);
+    }
+
+    /// Fails if writing on `state` would send content of an encrypted folder in clear.
+    fn refuse_clear(&self, state: &RemoteState) -> Result<()> {
+        if !state.encrypted && (self.must_be_encrypted.get() || self.cipher.borrow().is_some()) {
+            return Err(no_longer_encrypted(&self.full));
+        }
+        Ok(())
+    }
+
     /// Makes sure an encrypted folder can be read and written: the key this
     /// device keeps, or the passphrase (then the key is kept for next time).
     pub fn unlock(&self, state: &RemoteState) -> Result<()> {
@@ -905,6 +933,7 @@ impl<'a> Remote<'a> {
         }
         let c = Cipher::generate()?;
         self.seal(&state, &c.lock(passphrase)?, &c.public_key())?;
+        self.require_encrypted();
         crate::creds::store_key(&self.key_id.0, &self.key_id.1, &c.secret())?;
         self.set_cipher(Cipher::parse(&c.secret())?);
         Ok(c)
@@ -928,11 +957,12 @@ impl<'a> Remote<'a> {
             self.seal(&state, key_file, &c.public_key())?;
         }
         self.encrypted.set(true);
+        self.require_encrypted();
         self.set_cipher(c);
         Ok(())
     }
 
-    /// Commits the key file and the encrypted folder's meta.json.
+    /// Commits the key file and the encrypted folder's meta.json (not content: no guard).
     fn seal(&self, state: &RemoteState, key_file: &[u8], public_key: &str) -> Result<()> {
         let meta = format!(
             "{}\n",
@@ -940,17 +970,17 @@ impl<'a> Remote<'a> {
         );
         let changes = [
             Change {
-                path: KEY_FILE.into(),
+                path: self.repo_path(KEY_FILE),
                 mode: "100644".into(),
                 sha: Some(self.gh.create_blob(&self.full, key_file)?),
             },
             Change {
-                path: FOLDER_META.into(),
+                path: self.repo_path(FOLDER_META),
                 mode: "100644".into(),
                 sha: Some(self.gh.create_blob(&self.full, meta.as_bytes())?),
             },
         ];
-        self.commit(&changes, "nubes: encrypt this folder", state)?;
+        self.write(&changes, "nubes: encrypt this folder", state)?;
         Ok(())
     }
 
@@ -965,6 +995,7 @@ impl<'a> Remote<'a> {
 
     /// Stores content whose plain id is `sha` (encrypted in an encrypted folder).
     pub fn put(&self, data: &[u8], sha: &str, state: &RemoteState) -> Result<()> {
+        self.refuse_clear(state)?;
         if self.has(sha, state) {
             return Ok(());
         }
@@ -1028,8 +1059,7 @@ impl<'a> Remote<'a> {
     /// Commits `changes` (nubes paths, plain ids) on `state`; `RefMoved` if the branch moved.
     /// In an encrypted folder, files go to `<path>.pqbox` and the manifest follows in the same commit.
     pub fn commit(&self, changes: &[Change], message: &str, state: &RemoteState) -> Result<String> {
-        let head = state.head.as_deref().context("empty repository")?;
-        let tree = state.tree.as_deref().context("empty repository")?;
+        self.refuse_clear(state)?;
         let mut out: Vec<Change> = Vec::new();
         if state.encrypted {
             let mut manifest = state.manifest.clone();
@@ -1079,7 +1109,14 @@ impl<'a> Remote<'a> {
                 })
                 .collect();
         }
-        let new_tree = self.gh.create_tree(&self.full, tree, &out)?;
+        self.write(&out, message, state)
+    }
+
+    /// Commits `out` (repository paths, stored ids) on `state`.
+    fn write(&self, out: &[Change], message: &str, state: &RemoteState) -> Result<String> {
+        let head = state.head.as_deref().context("empty repository")?;
+        let tree = state.tree.as_deref().context("empty repository")?;
+        let new_tree = self.gh.create_tree(&self.full, tree, out)?;
         if new_tree == tree {
             return Ok(head.to_string());
         }

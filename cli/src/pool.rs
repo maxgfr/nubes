@@ -14,7 +14,7 @@ use nubes_core::{Entry, Member, MergeInput, PlaceInput, Placement, PoolChange, S
 
 use crate::config::{Config, MemberState, PoolConfig, State};
 use crate::crypt::Cipher;
-use crate::github::{GitHub, Remote, RemoteFile, RemoteState};
+use crate::github::{no_longer_encrypted, GitHub, Remote, RemoteFile, RemoteState};
 
 pub struct Pool<'a> {
     pub gh: &'a GitHub,
@@ -162,14 +162,7 @@ impl<'a> Pool<'a> {
             }
             members.push(s);
         }
-        // Only the repository says whether a folder is encrypted, and whoever
-        // can write to it could delete the key file: without this, the next
-        // files would be sent in clear.
-        if members.iter().any(|s| s.encrypted) {
-            self.must_be_encrypted.set(true);
-        } else if self.must_be_encrypted.get() {
-            bail!("this folder was encrypted and its .nubes/key.json is no longer in the repository: nothing was sent. Restore that file from the repository's history. If you made the folder again without encryption on purpose, run `nubes lock`, delete the local .nubes folder and run `nubes init` again");
-        }
+        self.check_encrypted(&members)?;
         let view = nubes_core::merge(&MergeInput {
             members: members
                 .iter()
@@ -184,6 +177,37 @@ impl<'a> Pool<'a> {
             stamp: stamp.to_string(),
         });
         Ok(PoolState { members, view })
+    }
+
+    /// Only the repositories say whether a folder is encrypted, and whoever
+    /// can write to them could delete or replace a key file: without this,
+    /// the next files would be sent in clear, and those of a stripped member
+    /// would look deleted. A member that is empty is fine: `ready` gives it
+    /// the key before anything is written to it.
+    fn check_encrypted(&self, members: &[RemoteState]) -> Result<()> {
+        let key = members.iter().find_map(|s| s.key_blob.as_ref());
+        if key.is_some() {
+            self.must_be_encrypted.set(true);
+        }
+        if !self.must_be_encrypted.get() {
+            return Ok(());
+        }
+        if let (Some(p), true) = (&self.auto, members.is_empty()) {
+            return Err(no_longer_encrypted(&format!("{}/{}-1", p.owner, p.name)));
+        }
+        for (m, s) in self.members.iter().zip(members) {
+            m.require_encrypted();
+            if !s.encrypted && (key.is_none() || !s.files.is_empty()) {
+                return Err(no_longer_encrypted(&m.full));
+            }
+            if s.key_blob.is_some() && s.key_blob.as_ref() != key {
+                bail!(
+                    "{} holds another key file than the rest of this folder: nothing was sent. Restore its .nubes/key.json from the repository's history",
+                    m.full
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Gets the members ready to be written: meta.json in each, and in an

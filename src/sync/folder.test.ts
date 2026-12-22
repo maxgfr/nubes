@@ -1,0 +1,108 @@
+/** Folder sync of an encrypted pool: nothing in clear, nothing deleted, when a repository lost its key. */
+import { describe, expect, mock, setDefaultTimeout, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createFakeGitHub } from "../../test/fake-github";
+
+const db = new Map<string, unknown>();
+mock.module("../store/idb", () => ({
+  idbGet: async (key: string) => db.get(key),
+  idbSet: async (key: string, value: unknown) => void db.set(key, value),
+  idbDel: async (key: string) => void db.delete(key),
+  idbUpdate: async (key: string, fn: (v: unknown) => unknown) => {
+    const next = fn(db.get(key));
+    db.set(key, next);
+    return next;
+  },
+}));
+
+const { loadEngineSync } = await import("../engine");
+const { GitHub } = await import("../github/client");
+const { Pool } = await import("../github/pool");
+const { syncFolder } = await import("./folder");
+
+setDefaultTimeout(30_000);
+loadEngineSync(readFileSync(join(import.meta.dir, "../engine/pkg/nubes_engine_bg.wasm")));
+
+/** A flat directory in memory, as the File System Access API shows it. */
+function directory(files: Map<string, string>) {
+  const file = (name: string) => ({
+    kind: "file" as const,
+    getFile: async () => new File([files.get(name) ?? ""], name, { lastModified: 1 }),
+    createWritable: async () => ({
+      write: async (d: Blob) => void files.set(name, await d.text()),
+      close: async () => {},
+    }),
+  });
+  return {
+    name: "root",
+    kind: "directory" as const,
+    async *entries() {
+      for (const name of files.keys()) yield [name, file(name)];
+    },
+    getFileHandle: async (name: string, o?: { create?: boolean }) => {
+      if (!files.has(name) && !o?.create) throw new Error(`no ${name}`);
+      return file(name);
+    },
+    removeEntry: async (name: string) => void files.delete(name),
+  };
+}
+
+describe("folder sync", () => {
+  test("an encrypted pool whose second repository lost its key is refused", async () => {
+    const fake = createFakeGitHub();
+    const gh = new GitHub("test-token", {
+      api: "https://api.test",
+      fetch: (input, init) => fake.handle(new Request(input, init)),
+      sleep: async () => {},
+    });
+    const pool = new Pool(gh, { owner: "octo", name: "box", maxSize: 1024 ** 3 });
+    await pool.initEncryption("correct horse battery staple");
+    const files = new Map([["one.txt", "SECRET one"]]);
+    const linked = {
+      handle: directory(files) as unknown as FileSystemDirectoryHandle,
+      name: "root",
+      base: { head: null, files: {} },
+      lastSync: 0,
+    };
+    await syncFolder(pool, linked, "laptop");
+    fake.setSize("octo/box-1", 2 * 1024 ** 3);
+    files.set("two.txt", "SECRET two");
+    await syncFolder(pool, linked, "laptop");
+    expect(Object.keys(fake.files("octo/box-2"))).toContain("two.txt.pqbox");
+
+    fake.push("octo/box-2", { ".nubes/key.json": null });
+    files.set("three.txt", "SECRET three");
+    files.set("two.txt", "SECRET two, edited");
+    await expect(syncFolder(pool, linked, "laptop")).rejects.toThrow("octo/box-2");
+    for (const repo of ["octo/box-1", "octo/box-2"])
+      expect(fake.blobs(repo).join("\n")).not.toContain("SECRET");
+    expect([...files.keys()].sort()).toEqual(["one.txt", "three.txt", "two.txt"]);
+    expect(files.get("two.txt")).toBe("SECRET two, edited");
+  });
+
+  test("and nothing is deleted here when that repository only shows its encrypted files", async () => {
+    const fake = createFakeGitHub();
+    const gh = new GitHub("test-token", {
+      api: "https://api.test",
+      fetch: (input, init) => fake.handle(new Request(input, init)),
+      sleep: async () => {},
+    });
+    const pool = new Pool(gh, { owner: "octo", name: "box", maxSize: 1024 ** 3 });
+    await pool.initEncryption("correct horse battery staple");
+    fake.setSize("octo/box-1", 2 * 1024 ** 3);
+    const files = new Map([["one.txt", "SECRET one"]]);
+    const linked = {
+      handle: directory(files) as unknown as FileSystemDirectoryHandle,
+      name: "root",
+      base: { head: null, files: {} },
+      lastSync: 0,
+    };
+    await syncFolder(pool, linked, "laptop");
+    for (const repo of ["octo/box-1", "octo/box-2"])
+      if (fake.hasRepo(repo) && fake.files(repo)["one.txt.pqbox"])
+        fake.push(repo, { ".nubes/key.json": null, ".nubes/manifest.json": null });
+    await expect(syncFolder(pool, linked, "laptop")).rejects.toThrow("no longer in the repository");
+    expect([...files.keys()]).toEqual(["one.txt"]);
+  });
+});

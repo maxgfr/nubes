@@ -58,7 +58,8 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
   so does `plainSha`, which lets a reader check a guess of a file's content.
 - A device remembers that a folder is encrypted (`"encrypted": true` in the
   CLI's `config.json`, in the web app's link) and refuses it without
-  `key.json`.
+  `key.json`. Any device refuses a folder that has a `manifest.json` and no
+  `key.json`: the manifest is only ever written next to one.
 - `plainSha` is the git blob id of the plain content. The engine compares
   these ids, as in a plain folder; the planner does not change.
 - Encryption is not deterministic, so the same content stored again gets a
@@ -112,9 +113,11 @@ whole repository (no prefix) on its default branch, and says it belongs:
   was already committed then looks the same on both sides.
 - **Encryption**: the whole pool or none of it. An encrypted member's
   meta.json says `"version": 4, "mode": "pqbox"` with the public key, next
-  to its pool fields. The first member's `key.json` is copied into every new
-  member (same key pair, same passphrase), each member has its own
-  `manifest.json`. A device keeps one key for the pool.
+  to its pool fields. The first member's `key.json` is copied byte for byte
+  into every new member (same key pair, same passphrase), each member has its
+  own `manifest.json`. A member without `key.json` gets it before anything
+  else is written there, and only if it holds no file; one that holds files
+  and no `key.json`, or another `key.json`, makes the whole pool refused. A device keeps one key for the pool.
 
 ## Local state (CLI: `<folder>/.nubes/`, web: IndexedDB)
 

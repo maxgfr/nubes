@@ -43,12 +43,18 @@
   signed), or add files sealed to the folder's public key (sealed boxes do
   not authenticate who wrote them), or put an older version of the folder
   back: devices then sync to it as to any other change. The history keeps every
-  earlier version. They cannot turn encryption off: a device that has read a
-  folder encrypted refuses it once its key file is gone, instead of sending
-  files in clear.
+  earlier version. They cannot turn encryption off on a device that
+  knows the folder as encrypted: once a key file is gone, from one repository
+  of a pool or from all of them, the device refuses the folder instead of
+  sending files in clear. A repository added to the pool, or emptied, gets the
+  folder's key before anything is written to it.
   A replaced `key.json` is not used by devices that already keep the key, and
-  a new device would refuse it ("wrong passphrase"); a device never takes the
-  public key from `meta.json`, only from the key it unlocked.
+  a new device would refuse it ("wrong passphrase"); in a pool, a `key.json`
+  that differs from the others is refused by every device. A device never
+  takes the public key from `meta.json`, only from the key it unlocked.
+- A new device only knows what the repository says. If someone removed every
+  trace of encryption (key file, manifest, encrypted files), it sees a plain
+  folder: when a folder you encrypted does not ask for its passphrase, stop.
 - pqbox, and the post-quantum crates under it, have not been independently
   audited (see pqbox's
   [threat model](https://github.com/maxgfr/pqbox/blob/main/THREAT_MODEL.md)).

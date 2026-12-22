@@ -497,6 +497,52 @@ describe.skipIf(!has)("nubes CLI with a pool of repositories", () => {
     await expect(nubes(b, ["sync"], "desk")).rejects.toThrow(/encrypted/);
   });
 
+  test("an encrypted pool with one repository that lost its key is refused, never sent in clear", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const a = folder();
+    write(a, "a.txt", "SECRET one");
+    await nubes(a, ["init", name, "--encrypt"], "laptop", "test-token", pass);
+    await nubes(a, ["sync"]);
+    fake.setSize(member(1), 6 * 1024 ** 3);
+    write(a, "b.txt", "SECRET two");
+    await nubes(a, ["sync"]);
+    const key = fake.files(member(1))[".nubes/key.json"] as string;
+    const nothingInClear = () => {
+      for (const i of [1, 2]) expect(fake.blobs(member(i)).join("\n")).not.toContain("SECRET");
+    };
+
+    // The key file deleted from the second one.
+    fake.push(member(2), { ".nubes/key.json": null });
+    write(a, "b.txt", "SECRET two, edited");
+    write(a, "c.txt", "SECRET three");
+    const refused = () => expect(nubes(a, ["sync"])).rejects.toThrow(member(2));
+    await refused();
+    // Its manifest too: the encrypted files then look like plain ones.
+    fake.push(member(2), { ".nubes/manifest.json": null });
+    await refused();
+    expect(read(a, "b.txt")).toBe("SECRET two, edited");
+    // The same on a device that joins now.
+    const b = folder();
+    await expect(nubes(b, ["init", name], "desk", "test-token", pass)).rejects.toThrow(member(2));
+    nothingInClear();
+
+    // Someone else's key file there.
+    fake.push(member(2), { ".nubes/key.json": key.replace(/"salt": "..../, '"salt": "AAAA') });
+    await expect(nubes(a, ["sync"])).rejects.toThrow(/another key/);
+    nothingInClear();
+
+    // Emptied of everything: it gets the key again first.
+    fake.push(
+      member(2),
+      Object.fromEntries(Object.keys(fake.files(member(2))).map((p) => [p, null])),
+    );
+    fake.push(member(2), { ".nubes/meta.json": `{"format":"nubes","version":3,"pool":"${name}"}` });
+    await nubes(a, ["push"]);
+    expect(fake.files(member(2))[".nubes/key.json"]).toBe(key);
+    expect(Object.keys(fake.files(member(2)))).toContain("c.txt.pqbox");
+    nothingInClear();
+  });
+
   test("the web app reads and writes the same pool as the CLI", async () => {
     const a = folder();
     write(a, "cli.txt", "from the terminal");

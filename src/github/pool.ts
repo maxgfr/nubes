@@ -92,8 +92,7 @@ export class Pool {
   /** Bytes uploaded since `#used` was read, by member index. */
   readonly #reserved = new Map<number, number>();
   #last: PoolState | null = null;
-  /** This device knows the folder as encrypted: a plain one in its place is refused. */
-  mustBeEncrypted = false;
+  #mustBeEncrypted = false;
 
   /** One repository (`target`), or a pool (`spec`). */
   constructor(
@@ -127,6 +126,16 @@ export class Pool {
     for (const m of this.members) m.cipher = c;
   }
 
+  /** This device knows the folder as encrypted: a plain one in its place is refused, member by member. */
+  get mustBeEncrypted(): boolean {
+    return this.#mustBeEncrypted || !!this.#cipher;
+  }
+
+  set mustBeEncrypted(yes: boolean) {
+    this.#mustBeEncrypted = yes;
+    for (const m of this.members) m.mustBeEncrypted = yes;
+  }
+
   get encrypted(): boolean {
     return this.members.some((m) => m.encrypted);
   }
@@ -147,6 +156,7 @@ export class Pool {
       pool: { name: spec.name, index, maxSize: spec.maxSize },
     });
     r.cipher = this.#cipher;
+    r.mustBeEncrypted = this.#mustBeEncrypted;
     this.members.push(r);
     return r;
   }
@@ -221,10 +231,7 @@ export class Pool {
         this.#verified.add(full);
       }
     }
-    // Only the repository says whether a folder is encrypted, and whoever can write to it could
-    // delete the key file: without this, the next files would be sent in clear.
-    if (members.some((s) => s.encrypted)) this.mustBeEncrypted = true;
-    else if (this.mustBeEncrypted || this.#cipher) throw new NoLongerEncryptedError();
+    this.#checkEncrypted(members);
     const view = await this.#merge(members);
     const files = new Map<string, PoolFile>();
     for (const [p, member] of Object.entries(view.owner)) {
@@ -247,7 +254,10 @@ export class Pool {
       tree: members.every((s) => s.tree) && members.length > 0 ? "pool" : null,
       files,
       blobs,
-      hasMeta: members.length > 0 && members.every((s) => s.head && s.hasMeta),
+      // An encrypted folder's member is ready once it has the key too.
+      hasMeta:
+        members.length > 0 &&
+        members.every((s) => s.head && s.hasMeta && (s.encrypted || !first || !spec)),
       encrypted: !!first,
       keyBlob: first?.keyBlob ?? null,
       stored,
@@ -265,6 +275,30 @@ export class Pool {
     // Sizes are asked again for the next batch of new files (within a batch, the bytes sent count).
     this.#used = null;
     return out;
+  }
+
+  /**
+   * Only the repositories say whether a folder is encrypted, and whoever can
+   * write to them could delete or replace a key file: without this, the next
+   * files would be sent in clear, and those of a stripped member would look
+   * deleted. A member that is empty is fine: `ensureMeta` gives it the key
+   * before anything is written to it.
+   */
+  #checkEncrypted(members: RemoteState[]): void {
+    const keys = new Set(members.flatMap((s) => s.keyBlob ?? []));
+    if (keys.size > 0) this.mustBeEncrypted = true;
+    if (!this.mustBeEncrypted) return;
+    if (members.length === 0)
+      throw new NoLongerEncryptedError(`${this.spec?.owner}/${this.spec?.name}-1`);
+    for (const [i, s] of members.entries()) {
+      const { full } = this.#member(i + 1).target;
+      if (!s.encrypted && (keys.size === 0 || s.files.size > 0))
+        throw new NoLongerEncryptedError(full);
+      if (s.keyBlob && s.keyBlob !== members.find((m) => m.keyBlob)?.keyBlob)
+        throw new Error(
+          `${full} holds another key file than the rest of this folder: nothing was sent. Restore its .nubes/key.json from the repository's history.`,
+        );
+    }
   }
 
   /**
@@ -311,6 +345,7 @@ export class Pool {
         `This folder already has ${s.files.size} plain file${s.files.size === 1 ? "" : "s"}: encryption is for a new folder.`,
       );
     const c = await (this.members[0] as Remote).initEncryption(passphrase);
+    this.mustBeEncrypted = true;
     this.cipher = c;
     return c;
   }
@@ -409,7 +444,12 @@ export class Pool {
       while (this.members.length < index) await this.#create();
     }
     const m = this.#member(index);
-    const ms = s.members?.[index - 1] ?? (await m.state());
+    let ms = s.members?.[index - 1];
+    if (!ms) {
+      // Created since `s` was read, maybe by another device: it needs the folder's key first.
+      if (this.mustBeEncrypted) await this.ensureMeta();
+      ms = await m.state();
+    }
     await m.put(data, sha, ms);
     if (path) this.#assigned.set(path, index);
     this.#where.set(sha, index);
@@ -479,7 +519,7 @@ export class Pool {
     const heads = (s.members ?? []).map((m) => m.head);
     for (const a of placement.members) {
       const m = this.#member(a.index);
-      // A member created by `put` during this change is not in `s` yet.
+      // A member created by `put` during this change is not in `s` yet (`put` gave it the key).
       const ms = s.members[a.index - 1] ?? (await m.state());
       const out: TreeChange[] = [];
       for (const c of a.changes) {

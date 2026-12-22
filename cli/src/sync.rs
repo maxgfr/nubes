@@ -197,11 +197,17 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
             folder.remember_encrypted()?;
         }
         if !opts.dry_run {
+            let mut ready = false;
             for _ in 0..3 {
-                if !pool.ready(&ps)? {
+                ready = !pool.ready(&ps)?;
+                if ready {
                     break;
                 }
                 ps = pool.state(&device, &stamp)?;
+            }
+            // Something keeps undoing it (a key file deleted again and again): start over.
+            if !ready {
+                continue;
             }
         }
         if attempt == 0 && !opts.quiet {

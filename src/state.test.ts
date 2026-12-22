@@ -198,6 +198,54 @@ describe("flushPending", () => {
   });
 });
 
+describe("files added offline to an encrypted folder", () => {
+  const PASS = "correct horse battery staple";
+
+  test("stay queued when one repository of the pool lost its key", async () => {
+    const link = {
+      repo: "octo/box-1",
+      branch: "main",
+      prefix: "",
+      pool: { owner: "octo", name: "box", maxSize: 1024 ** 3 },
+    };
+    await state.createEncrypted(link, PASS);
+    fake.setSize("octo/box-1", 2 * 1024 ** 3);
+    await state.refresh(true);
+    await state.upload([{ path: "two.txt", file: new File(["SECRET two"], "two.txt") }], "");
+    expect(Object.keys(fake.files("octo/box-2"))).toContain("two.txt.pqbox");
+
+    fake.push("octo/box-2", { ".nubes/key.json": null });
+    await addPending(link, [{ path: "new.txt", file: new Blob(["SECRET new"]) }]);
+    // As at a start: the last state seen, or none at all.
+    for (const kept of [state.remoteState.value, null]) {
+      state.remoteState.value = kept;
+      await state.flushPending();
+      expect((await pendingFiles(link)).map((p) => p.path)).toEqual(["new.txt"]);
+    }
+    expect(state.toasts.value.some((t) => t.text.includes("octo/box-2"))).toBe(true);
+    for (const repo of ["octo/box-1", "octo/box-2"])
+      expect(fake.blobs(repo).join("\n")).not.toContain("SECRET");
+  });
+
+  test("are not sent in clear when another device encrypted the empty folder meanwhile", async () => {
+    fake.addRepo("octo/empty");
+    const link = { repo: "octo/empty", branch: "main", prefix: "" };
+    state.link.value = link;
+    await state.refresh(true);
+    const { Pool } = await import("./github/pool");
+    const other = new Pool(state.session.value?.gh as InstanceType<typeof GitHub>, null, {
+      full: "octo/empty",
+      branch: "main",
+      prefix: "",
+    });
+    await other.initEncryption(PASS);
+    await addPending(link, [{ path: "new.txt", file: new Blob(["SECRET new"]) }]);
+    await state.flushPending();
+    expect(fake.blobs("octo/empty").join("\n")).not.toContain("SECRET");
+    expect((await pendingFiles(link)).map((p) => p.path)).toEqual(["new.txt"]);
+  });
+});
+
 describe("the queue on the device", () => {
   test("a failed read never wipes it", async () => {
     await queue({ "a.txt": "A" });

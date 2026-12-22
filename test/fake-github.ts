@@ -27,6 +27,8 @@ export interface FakeGitHub {
   addRepo(full: string, opts?: { private?: boolean; branch?: string }): void;
   /** Files of a branch, path → text (test helper). */
   files(full: string, branch?: string): Record<string, string>;
+  /** Every blob ever stored, committed or not, as text (test helper): what GitHub has seen. */
+  blobs(full: string): string[];
   /** Commits a set of files directly (test helper): path → content, null deletes. */
   push(full: string, files: Record<string, string | null>, message?: string): string;
   /** Number of commits reachable from the branch. */
@@ -569,6 +571,13 @@ export function createFakeGitHub(opts: { login?: string; tokens?: string[] } = {
         out[p] = dec.decode(get(r, e.sha, "blob")?.data ?? new Uint8Array());
       }
       return out;
+    },
+    blobs(full) {
+      const r = repos.get(full.toLowerCase());
+      if (!r) throw new Error(`no repo ${full}`);
+      return [...r.objects.values()].flatMap((o) =>
+        o.type === "blob" ? [dec.decode(o.data)] : [],
+      );
     },
     push(full, changes, message = "test push") {
       const r = repos.get(full.toLowerCase());
