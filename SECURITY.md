@@ -22,7 +22,12 @@
   hybrid key encapsulation per file (ML-KEM-1024 + ECDH P-384: breaking it
   takes breaking both, and against a quantum computer it rests on
   ML-KEM-1024), HKDF-SHA-256, then XChaCha20-Poly1305. GitHub then sees the file names, sizes, dates and
-  commit messages, not the contents. All of nubes' cryptography goes through
+  commit messages, not the contents, with one exception: `.nubes/manifest.json`
+  records the git id (a SHA-1) of each *plain* file, so that unchanged files
+  are not uploaded again. Someone who can read the repository cannot turn an id
+  back into a file, but can check a guess: whether you hold a given known file,
+  or which of a few possible contents a short file has (a PIN, a yes or no).
+  All of nubes' cryptography goes through
   pqbox (the Rust crate in the CLI, the npm package in the browser);
   randomness comes from the operating system's (or the browser's) CSPRNG.
 - The folder's key pair is in the repository (`.nubes/key.json`), encrypted
@@ -36,7 +41,11 @@
   write to the repository cannot read the files, but can delete them, or swap
   which encrypted file a name points to (`.nubes/manifest.json` is not
   signed), or add files sealed to the folder's public key (sealed boxes do
-  not authenticate who wrote them). The history keeps every earlier version.
+  not authenticate who wrote them), or put an older version of the folder
+  back: devices then sync to it as to any other change. The history keeps every
+  earlier version. They cannot turn encryption off: a device that has read a
+  folder encrypted refuses it once its key file is gone, instead of sending
+  files in clear.
   A replaced `key.json` is not used by devices that already keep the key, and
   a new device would refuse it ("wrong passphrase"); a device never takes the
   public key from `meta.json`, only from the key it unlocked.
@@ -61,6 +70,12 @@
 - The token is in `localStorage` only if you choose "stay signed in",
   otherwise in `sessionStorage`. Signing out removes it. Anyone with access to
   your browser profile can read it: revoke it on GitHub if a device is lost.
+- The browser keeps one storage per *origin*, and `maxgfr.github.io` also
+  serves the author's other projects: a page of any of them could read this
+  storage, the token and the keys of encrypted folders included, whatever this
+  page's policy says. None does, but a flaw in one of them would reach nubes.
+  Do not "stay signed in" if that matters to you (the token then stays in the
+  tab), use one existing repository with a token limited to it, or the CLI.
 - The page refuses to run inside a frame.
 - Offline copies stay in the browser's storage for this site: the last
   listing and files added offline in IndexedDB, the files of folders marked

@@ -480,6 +480,7 @@ fn init_pool(
             prefix: String::new(),
             pool: Some(cfg),
             device,
+            encrypted: ps.encrypted(),
         },
     )?;
     folder.save_state(&State {
@@ -516,12 +517,13 @@ fn init_repo(
         );
     }
     let branch = branch.unwrap_or(info.default_branch);
-    let config = Config {
+    let mut config = Config {
         repo: repo.to_string(),
         branch: branch.clone(),
         prefix: prefix.to_string(),
         pool: None,
         device,
+        encrypted: false,
     };
     let remote = Remote::new(gh, repo, &branch, prefix);
     if encrypt {
@@ -546,6 +548,7 @@ fn init_repo(
     }
     // Asks the passphrase now (in a terminal) rather than at the first sync.
     remote.unlock(&state)?;
+    config.encrypted = state.encrypted;
     let folder = Folder::create(root, config)?;
     let where_ = if prefix.is_empty() {
         String::new()

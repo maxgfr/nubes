@@ -13,6 +13,12 @@ export interface Link {
   prefix: string;
   /** A folder spread over repositories nubes creates as they fill up. */
   pool?: { owner: string; name: string; maxSize: number };
+  /**
+   * The folder was encrypted when this device last read it. Kept here so that
+   * a repository whose `.nubes/key.json` was deleted is refused, never taken
+   * for a plain folder (files would then be sent unencrypted).
+   */
+  encrypted?: boolean;
 }
 
 /** The link of the pool `name` of `owner`. */

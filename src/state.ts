@@ -123,6 +123,7 @@ export const remote = computed(() => {
   if (!s || !l) return null;
   const r = poolFor(s.gh, l);
   r.cipher = ciphers.get(cipherKey(l)) ?? null;
+  r.mustBeEncrypted = l.encrypted ?? false;
   return r;
 });
 
@@ -347,7 +348,13 @@ export function refresh(force = false): Promise<void> {
         lastChecked.value = Date.now();
         online.value = true;
       });
-      if (l && link.value === l) void saveSnapshot(l, s);
+      if (l && link.value === l) {
+        if (s.encrypted && !l.encrypted) {
+          l.encrypted = true;
+          saveLink(l);
+        }
+        void saveSnapshot(l, s);
+      }
       void updatePins();
       if (pendingCount.value > 0) void flushPending();
     } catch (err) {

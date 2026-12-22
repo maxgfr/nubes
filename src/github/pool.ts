@@ -32,7 +32,14 @@ import {
   RefMovedError,
   type TreeChange,
 } from "./client";
-import { LockedError, Remote, type RemoteFile, type RemoteState, type RepoTarget } from "./repo";
+import {
+  LockedError,
+  NoLongerEncryptedError,
+  Remote,
+  type RemoteFile,
+  type RemoteState,
+  type RepoTarget,
+} from "./repo";
 
 export interface PoolSpec {
   /** The account that owns the repositories. */
@@ -85,6 +92,8 @@ export class Pool {
   /** Bytes uploaded since `#used` was read, by member index. */
   readonly #reserved = new Map<number, number>();
   #last: PoolState | null = null;
+  /** This device knows the folder as encrypted: a plain one in its place is refused. */
+  mustBeEncrypted = false;
 
   /** One repository (`target`), or a pool (`spec`). */
   constructor(
@@ -212,6 +221,10 @@ export class Pool {
         this.#verified.add(full);
       }
     }
+    // Only the repository says whether a folder is encrypted, and whoever can write to it could
+    // delete the key file: without this, the next files would be sent in clear.
+    if (members.some((s) => s.encrypted)) this.mustBeEncrypted = true;
+    else if (this.mustBeEncrypted || this.#cipher) throw new NoLongerEncryptedError();
     const view = await this.#merge(members);
     const files = new Map<string, PoolFile>();
     for (const [p, member] of Object.entries(view.owner)) {

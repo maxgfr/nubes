@@ -54,7 +54,11 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
   app) with the costs of key file version 1: 64 MiB, 3 passes, 1 lane. The
   costs belong to the version and are never read from the file: other costs
   mean a new version. A `key.json` of another format or version is refused.
-- Only the contents are encrypted: paths, sizes and dates stay visible.
+- Only the contents are encrypted: paths, sizes and dates stay visible, and
+  so does `plainSha`, which lets a reader check a guess of a file's content.
+- A device remembers that a folder is encrypted (`"encrypted": true` in the
+  CLI's `config.json`, in the web app's link) and refuses it without
+  `key.json`.
 - `plainSha` is the git blob id of the plain content. The engine compares
   these ids, as in a plain folder; the planner does not change.
 - Encryption is not deterministic, so the same content stored again gets a

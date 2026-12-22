@@ -103,6 +103,16 @@ export class LockedError extends Error {
   }
 }
 
+/** A folder this device knows as encrypted has no key file any more. */
+export class NoLongerEncryptedError extends Error {
+  constructor() {
+    super(
+      "This folder was encrypted and its .nubes/key.json is no longer in the repository: nothing was sent. Restore that file from the repository's history. If you made the folder again without encryption on purpose, sign out, then link it again.",
+    );
+    this.name = "NoLongerEncryptedError";
+  }
+}
+
 const enc = new TextEncoder();
 
 export class Remote {

@@ -5,7 +5,8 @@ import { createFakeGitHub } from "../../test/fake-github";
 import { cipherFor, lockKey, newCipher, unlockKey, wrapKey } from "../crypto";
 import { gitBlobSha, loadEngineSync, MAX_BLOB, MAX_ENCRYPTED_BLOB } from "../engine";
 import { GitHub } from "./client";
-import { LockedError, Remote } from "./repo";
+import { Pool } from "./pool";
+import { LockedError, NoLongerEncryptedError, Remote } from "./repo";
 
 setDefaultTimeout(30_000);
 loadEngineSync(readFileSync(join(import.meta.dir, "../engine/pkg/nubes_engine_bg.wasm")));
@@ -257,5 +258,36 @@ describe("encrypted size", () => {
       expect(sealed.length).toBe(bound(n));
     }
     expect(bound(MAX_ENCRYPTED_BLOB)).toBeLessThanOrEqual(MAX_BLOB);
+  });
+});
+
+describe("an encrypted folder made to look plain", () => {
+  const open = (gh: GitHub) =>
+    new Pool(gh, null, { full: "octo/files", branch: "main", prefix: "" });
+  const strip = { ".nubes/key.json": null, ".nubes/manifest.json": null, "a.txt.pqbox": null };
+
+  test("is refused by a tab that read it encrypted, and by one that holds its key", async () => {
+    const { fake, gh, remote } = setup();
+    const a = remote();
+    const cipher = await a.initEncryption(PASS);
+    await write(a, { "a.txt": "A" });
+    const seen = open(gh);
+    expect((await seen.state()).encrypted).toBe(true);
+    const keyed = open(gh);
+    keyed.cipher = cipher;
+
+    fake.push("octo/files", strip);
+    await expect(seen.state()).rejects.toBeInstanceOf(NoLongerEncryptedError);
+    await expect(keyed.state()).rejects.toBeInstanceOf(NoLongerEncryptedError);
+    // A link this device recorded as encrypted, once the key is forgotten.
+    const linked = open(gh);
+    linked.mustBeEncrypted = true;
+    await expect(linked.state()).rejects.toThrow("nothing was sent");
+  });
+
+  test("a folder that never was encrypted stays usable", async () => {
+    const { gh, fake } = setup();
+    fake.push("octo/files", { "a.txt": "A" });
+    expect((await open(gh).state()).encrypted).toBeFalsy();
   });
 });

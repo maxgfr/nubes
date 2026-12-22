@@ -134,7 +134,8 @@ contents only, not the transport (TLS to GitHub) or git's ids. The folder's key 
 repository (copied into each new repository of the folder: one passphrase
 for all of them), locked by your passphrase (Argon2id), which each device
 asks for once.
-GitHub then sees file names and sizes, not contents. A plain folder cannot be
+GitHub then sees file names, sizes and a SHA-1 fingerprint of each file, not
+contents (a fingerprint lets it check a guess: see `SECURITY.md`). A plain folder cannot be
 converted: create a new one and copy the files. See [`FORMAT.md`](FORMAT.md)
 and [`SECURITY.md`](SECURITY.md).
 

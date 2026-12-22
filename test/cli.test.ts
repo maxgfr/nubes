@@ -237,6 +237,31 @@ describe.skipIf(!has)("nubes CLI", () => {
     );
   });
 
+  test("an encrypted folder whose key file was deleted is refused, never synced in clear", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const a = folder();
+    write(a, "taxes.txt", "old secret");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    await nubes(a, ["sync"]);
+
+    // Someone who can write to the repository (or GitHub) makes it look like a plain folder.
+    fake.push(repo, {
+      ".nubes/key.json": null,
+      ".nubes/manifest.json": null,
+      "taxes.txt.pqbox": null,
+    });
+    write(a, "taxes.txt", "new secret");
+    write(a, "diary.txt", "another secret");
+    const refused = () => expect(nubes(a, ["sync"])).rejects.toThrow(/was encrypted/);
+    await refused();
+    // The same once the key is forgotten on this device.
+    await nubes(a, ["lock"]);
+    await refused();
+    await expect(nubes(a, ["push"])).rejects.toThrow(/was encrypted/);
+    expect(Object.keys(fake.files(repo))).toEqual([".nubes/meta.json"]);
+    expect(read(a, "taxes.txt")).toBe("new secret");
+  });
+
   test("a folder encrypted with age by an older nubes is refused, not taken for a plain one", async () => {
     fake.push(repo, {
       ".nubes/meta.json": '{"format":"nubes","version":2,"mode":"age"}',

@@ -6,7 +6,7 @@
 //! A folder linked to one repository is a pool of one member, without a
 //! size limit.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{bail, Context, Result};
@@ -24,6 +24,8 @@ pub struct Pool<'a> {
     pub members: Vec<Remote<'a>>,
     /// Members whose meta.json says they belong to the pool (or that nubes created).
     verified: RefCell<HashSet<String>>,
+    /// This device knows the folder as encrypted: a plain one in its place is refused.
+    must_be_encrypted: Cell<bool>,
 }
 
 /// The members' trees and their union.
@@ -71,16 +73,21 @@ impl<'a> Pool<'a> {
     /// The folder's remote side, with the members `state` knows of; call
     /// [`Pool::discover`] to find members other devices created since.
     pub fn open(gh: &'a GitHub, config: &Config, state: &State) -> Self {
+        let (account, prefix) = config.key_id();
+        let encrypted =
+            config.encrypted || matches!(crate::creds::load_key(&account, &prefix), Ok(Some(_)));
         let Some(p) = &config.pool else {
             let r = Remote::new(gh, &config.repo, &config.branch, &config.prefix);
             return Self {
                 gh,
                 auto: None,
                 verified: RefCell::new(HashSet::from([r.full.clone()])),
+                must_be_encrypted: Cell::new(encrypted),
                 members: vec![r],
             };
         };
         let mut pool = Self::new(gh, p.clone());
+        pool.must_be_encrypted.set(encrypted);
         for (i, m) in state.members.iter().enumerate() {
             let r = Remote::member(gh, p, i as u32 + 1, &m.branch);
             if r.full != m.repo {
@@ -99,6 +106,7 @@ impl<'a> Pool<'a> {
             auto: Some(auto),
             members: Vec::new(),
             verified: RefCell::new(HashSet::new()),
+            must_be_encrypted: Cell::new(false),
         }
     }
 
@@ -153,6 +161,14 @@ impl<'a> Pool<'a> {
                 self.verified.borrow_mut().insert(m.full.clone());
             }
             members.push(s);
+        }
+        // Only the repository says whether a folder is encrypted, and whoever
+        // can write to it could delete the key file: without this, the next
+        // files would be sent in clear.
+        if members.iter().any(|s| s.encrypted) {
+            self.must_be_encrypted.set(true);
+        } else if self.must_be_encrypted.get() {
+            bail!("this folder was encrypted and its .nubes/key.json is no longer in the repository: nothing was sent. Restore that file from the repository's history. If you made the folder again without encryption on purpose, run `nubes lock`, delete the local .nubes folder and run `nubes init` again");
         }
         let view = nubes_core::merge(&MergeInput {
             members: members

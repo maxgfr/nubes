@@ -23,6 +23,11 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<PoolConfig>,
     pub device: String,
+    /// The folder was encrypted when this device last read it: a repository
+    /// whose `.nubes/key.json` was deleted is then refused, never taken for a
+    /// plain folder (files would be sent unencrypted).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -142,6 +147,18 @@ impl Folder {
         // Keeps the state folder out of git if the synced folder is itself a repository.
         fs::write(dir.join(".gitignore"), "*\n")?;
         Ok(f)
+    }
+
+    /// Records that the folder is encrypted (see [`Config::encrypted`]).
+    pub fn remember_encrypted(&self) -> Result<()> {
+        if self.config.encrypted {
+            return Ok(());
+        }
+        let config = Config {
+            encrypted: true,
+            ..self.config.clone()
+        };
+        write_json(&self.root.join(DIR).join("config.json"), &config)
     }
 
     pub fn state_path(&self) -> PathBuf {
