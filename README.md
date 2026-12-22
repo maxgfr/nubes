@@ -138,7 +138,7 @@ GitHub then sees file names and sizes, not contents (for a folder encrypted by
 an older nubes, its Git history also keeps a SHA-1 fingerprint of each file, with
 which a guess can be checked: see `SECURITY.md`). Update nubes on every device:
 an older one refuses the folder, and changes nothing in it, once a newer one has
-written there. A plain folder cannot be
+written there (the CLI with the message `invalid manifest`). A plain folder cannot be
 converted: create a new one and copy the files. See [`FORMAT.md`](FORMAT.md)
 and [`SECURITY.md`](SECURITY.md).
 

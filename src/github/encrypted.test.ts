@@ -249,8 +249,13 @@ describe("compatibility", () => {
     const a = remote();
     await a.initEncryption(PASS);
     await write(a, { "x.txt": "x" });
-    fake.push("octo/files", { ".nubes/manifest.json": '{"version":3,"files":{}}' });
-    await expect(remote().state()).rejects.toThrow("Unsupported .nubes/manifest.json");
+    // Whatever its entries look like: the version is read first.
+    for (const files of ["{}", '{"x.txt":{"sealed":"AAAA"}}', "[1]"]) {
+      fake.push("octo/files", { ".nubes/manifest.json": `{"version":3,"files":${files}}` });
+      await expect(remote().state()).rejects.toThrow(
+        /Unsupported .nubes\/manifest.json \(version 3\): .*update nubes on this device/,
+      );
+    }
   });
 });
 
@@ -386,6 +391,60 @@ describe("manifest versions", () => {
       const head = (await gh.head(target, "main")) as string;
       await gh.updateRef(target, "main", await gh.createCommit(target, "tamper", tree, [head]));
       await expect(open(gh, cipher).state()).rejects.toThrow("manifest.json was altered");
+    }
+  });
+
+  test("a plain id added to a version 2 entry is dropped, never adopted nor sealed", async () => {
+    const { fake, gh, cipher } = await version1();
+    const p = open(gh, cipher);
+    await p.ensureMeta(await p.state());
+    const m = read(fake);
+    const sealed = { ...m.files["a.txt"] };
+    m.files["a.txt"].plainSha = gitBlobSha(bytes("Z"));
+    fake.push("octo/files", { [MANIFEST]: JSON.stringify(m) });
+
+    const q = open(gh, cipher);
+    const z = gitBlobSha(bytes("Z"));
+    expect((await q.state()).files.get("a.txt")?.sha).toBe(gitBlobSha(bytes("A")));
+    await q.apply(async (s) => {
+      await q.put(bytes("Z"), z, s);
+      return [{ path: "z.txt", sha: z }];
+    }, "add");
+    expect(read(fake).files["a.txt"]).toEqual(sealed);
+    const other = open(gh, cipher);
+    const s = await other.state();
+    expect(text(await other.get(s.files.get("a.txt")?.sha as string))).toBe("A");
+    expect(text(await other.get(s.files.get("z.txt")?.sha as string))).toBe("Z");
+  });
+
+  test("a sealed id added to a version 1 entry is dropped: what is rewritten opens", async () => {
+    const { fake, gh, cipher } = await version1();
+    const m = read(fake);
+    m.files["a.txt"].id = "AAAA";
+    fake.push("octo/files", { [MANIFEST]: JSON.stringify(m) });
+    const p = open(gh, cipher);
+    await p.ensureMeta(await p.state());
+    expect(read(fake).version).toBe(2);
+    expect((await open(gh, cipher).state()).files.get("a.txt")?.sha).toBe(gitBlobSha(bytes("A")));
+  });
+
+  test("an entry without the id of its version is refused, stored file or not", async () => {
+    const { fake, gh, cipher } = await version1();
+    const { blobSha } = read(fake).files["a.txt"];
+    for (const [version, entry] of [
+      [2, { size: 1, blobSha }],
+      [2, { size: 1, blobSha, plainSha: gitBlobSha(bytes("Z")) }],
+      [1, { size: 1, blobSha }],
+      [1, { size: 1, blobSha, plainSha: "Z" }],
+    ] as const) {
+      for (const path of ["a.txt", "no-such-file.txt"]) {
+        fake.push("octo/files", {
+          [MANIFEST]: JSON.stringify({ version, files: { [path]: entry } }),
+        });
+        await expect(open(gh, cipher).state()).rejects.toThrow(
+          `manifest.json was altered (${path})`,
+        );
+      }
     }
   });
 

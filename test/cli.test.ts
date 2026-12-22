@@ -20,7 +20,7 @@ import { join, resolve } from "node:path";
 import { gitBlobSha, loadEngineSync } from "../src/engine";
 import { GitHub } from "../src/github/client";
 import { Pool } from "../src/github/pool";
-import { Remote } from "../src/github/repo";
+import { Remote, type RemoteState } from "../src/github/repo";
 import { createFakeGitHub, serveFakeGitHub } from "./fake-github";
 
 setDefaultTimeout(30_000);
@@ -311,6 +311,67 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(await nubes(a, ["status"], "laptop", "test-token", pass)).toContain("would upload 1");
   });
 
+  test("a plain id added to a version 2 entry is dropped, as by the web app: never adopted nor sealed", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const MANIFEST = ".nubes/manifest.json";
+    const a = folder();
+    write(a, "pin.txt", "1234");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    await nubes(a, ["sync"]);
+    const manifest = () => JSON.parse(fake.files(repo)[MANIFEST] as string);
+    const m = manifest();
+    const sealed = { ...m.files["pin.txt"] };
+    const planted = "a file the attacker expects";
+    m.files["pin.txt"].plainSha = gitBlobSha(new TextEncoder().encode(planted));
+    fake.push(repo, { [MANIFEST]: JSON.stringify(m) });
+
+    // The next commit keeps the true id, and a file with that content is uploaded.
+    write(a, "other.txt", "x");
+    await nubes(a, ["sync"]);
+    expect(manifest().files["pin.txt"]).toEqual(sealed);
+    write(a, "expected.txt", planted);
+    await nubes(a, ["sync"]);
+    const b = folder();
+    await nubes(b, ["init", repo], "desk", "test-token", pass);
+    await nubes(b, ["sync"], "desk");
+    expect(read(b, "pin.txt")).toBe("1234");
+    expect(read(b, "expected.txt")).toBe(planted);
+
+    // In place of the sealed id: refused, by both.
+    const web = new Pool(new GitHub("test-token", { api }), null, {
+      full: repo,
+      branch: "main",
+      prefix: "",
+    });
+    const { blobSha, size } = sealed;
+    for (const entry of [
+      { blobSha, size, plainSha: m.files["pin.txt"].plainSha },
+      { blobSha, size },
+    ]) {
+      fake.push(repo, { [MANIFEST]: JSON.stringify({ version: 2, files: { "pin.txt": entry } }) });
+      await expect(nubes(a, ["sync"])).rejects.toThrow(/manifest.json was altered \(pin.txt\)/);
+      await expect(web.state()).rejects.toThrow(/manifest.json was altered \(pin.txt\)/);
+    }
+  });
+
+  test("a manifest of a later version is refused with its version, whatever its entries look like", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const a = folder();
+    write(a, "a.txt", "A");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    await nubes(a, ["sync"]);
+    for (const files of ['{"a.txt":{"sealed":"AAAA"}}', "[1]"]) {
+      fake.push(repo, { ".nubes/manifest.json": `{"version":3,"files":${files}}` });
+      const commits = fake.commitCount(repo);
+      write(a, "b.txt", files);
+      await expect(nubes(a, ["sync"])).rejects.toThrow(
+        /unsupported .nubes\/manifest.json \(version 3\): .*update nubes on this device/,
+      );
+      expect(fake.commitCount(repo)).toBe(commits);
+      expect(read(a, "a.txt")).toBe("A");
+    }
+  });
+
   test("a folder encrypted with age by an older nubes is refused, not taken for a plain one", async () => {
     fake.push(repo, {
       ".nubes/meta.json": '{"format":"nubes","version":2,"mode":"age"}',
@@ -590,6 +651,130 @@ describe.skipIf(!has)("nubes CLI with a pool of repositories", () => {
     expect(fake.files(member(2))[".nubes/key.json"]).toBe(key);
     expect(Object.keys(fake.files(member(2)))).toContain("c.txt.pqbox");
     nothingInClear();
+  });
+
+  describe("a pool encrypted before manifest version 2", () => {
+    // test/fixtures/pool-v1.json: two repositories, written by the CLI and the
+    // web app of the last version that wrote version 1 (commit 552db35).
+    const PASS = "correct horse battery staple";
+    const pass = { NUBES_PASSPHRASE: PASS };
+    const contents: Record<string, string> = {
+      "pin.txt": "1234",
+      "docs/été.md": "written by the CLI in the first repository",
+      "both.txt": "from the first repository",
+      "second.txt": "written by the CLI in the second repository",
+      "web.txt": "written by the web app in the second repository",
+    };
+    const COPY = "from the second repository"; // of both.txt, too
+    let first: string[] = [];
+    beforeEach(() => {
+      const saved: Record<string, string>[] = JSON.parse(
+        readFileSync(resolve(import.meta.dir, "fixtures/pool-v1.json"), "utf8"),
+      );
+      first = saved.map((files, i) => {
+        fake.addRepo(member(i + 1));
+        const raw = Object.entries(files).map(([p, b64]) => {
+          const data = new Uint8Array(Buffer.from(b64, "base64"));
+          if (p !== ".nubes/meta.json") return [p, data] as const;
+          return [p, JSON.stringify({ ...JSON.parse(Buffer.from(data).toString()), pool: name })];
+        });
+        return fake.push(member(i + 1), Object.fromEntries(raw));
+      });
+    });
+    const text = (i: number) => fake.files(member(i))[".nubes/manifest.json"] as string;
+    const versions = () => [1, 2].map((i) => JSON.parse(text(i)).version);
+    const commits = () => [1, 2].map((i) => fake.commitCount(member(i)));
+    const webPool = () =>
+      new Pool(new GitHub("test-token", { api }), { owner: "octo", name, maxSize: 5 * 1024 ** 3 });
+    const sealed = () => {
+      expect(versions()).toEqual([2, 2]);
+      for (const i of [1, 2]) {
+        expect(text(i)).not.toContain("plainSha");
+        for (const c of [...Object.values(contents), COPY])
+          expect(text(i)).not.toContain(gitBlobSha(new TextEncoder().encode(c)));
+      }
+    };
+    /** Everything is there, for a new CLI device and for the web app. */
+    async function complete() {
+      const d = folder();
+      await nubes(d, ["init", name], "new", "test-token", pass);
+      await nubes(d, ["sync"], "new");
+      const copy = readdirSync(d).find((f) => f.startsWith("both.conflict-")) as string;
+      const want = { ...contents, [copy]: COPY };
+      for (const [p, c] of Object.entries(want)) expect(read(d, p)).toBe(c);
+      const web = webPool();
+      await web.unlock(await web.state(), PASS);
+      const s = await web.state();
+      expect([...s.files.keys()].sort()).toEqual(Object.keys(want).sort());
+      for (const [p, f] of s.files)
+        expect(new TextDecoder().decode(await web.get(f.sha))).toBe(want[p] as string);
+    }
+
+    test("the CLI reads it, rewrites both manifests, and loses nothing", async () => {
+      const a = folder();
+      // Joining a pool already gets its repositories ready to be written.
+      await nubes(a, ["init", name], "desk", "test-token", pass);
+      sealed();
+      await nubes(a, ["sync"], "desk");
+      await complete();
+      const before = commits();
+      expect(await nubes(a, ["sync"], "desk")).toContain("up to date");
+      expect(commits()).toEqual(before);
+      // The old commits still open, in the repository that is not the first too.
+      write(a, "second.txt", "edited");
+      await nubes(a, ["sync"], "desk");
+      await nubes(a, ["restore", "second.txt", "--at", first[1] as string], "desk");
+      expect(read(a, "second.txt")).toBe(contents["second.txt"] as string);
+      // A repository added since starts in version 2, with the same key.
+      for (const i of [1, 2]) fake.setSize(member(i), 6 * 1024 ** 3);
+      write(a, "third.txt", "in a third one");
+      await nubes(a, ["sync"], "desk");
+      const third = fake.files(member(3));
+      expect(JSON.parse(third[".nubes/manifest.json"] as string).version).toBe(2);
+      expect(third[".nubes/key.json"]).toBe(fake.files(member(1))[".nubes/key.json"] as string);
+    });
+
+    test("the web app reads it, rewrites both manifests with its next change, and loses nothing", async () => {
+      const web = webPool();
+      await web.unlock(await web.state(), PASS);
+      const s = await web.state();
+      expect(new TextDecoder().decode(await web.get(s.files.get("pin.txt")?.sha as string))).toBe(
+        "1234",
+      );
+      expect(versions()).toEqual([1, 1]);
+      expect(s.hasMeta).toBe(false);
+      await web.ensureMeta(s);
+      sealed();
+      const before = commits();
+      await web.ensureMeta(await web.state());
+      expect(commits()).toEqual(before);
+      await complete();
+    });
+
+    test("an upgrade that stopped after one repository is finished by the CLI, or by the web app", async () => {
+      const cli = async () => {
+        const a = folder();
+        await nubes(a, ["init", name], "desk", "test-token", pass);
+        await nubes(a, ["sync"], "desk");
+      };
+      const web = async () => {
+        const p = webPool();
+        await p.unlock(await p.state(), PASS);
+        await p.ensureMeta(await p.state());
+      };
+      const old = [1, 2].map(text);
+      for (const finish of [cli, web]) {
+        for (const i of [1, 2])
+          fake.push(member(i), { ".nubes/manifest.json": old[i - 1] as string });
+        const p = webPool();
+        await p.unlock(await p.state(), PASS);
+        const s = await p.state();
+        await p.members[0]?.upgradeManifest(s.members?.[0] as RemoteState);
+        expect(versions()).toEqual([2, 1]);
+        await finish();
+        sealed();
+      }
+    });
   });
 
   test("the web app reads and writes the same pool as the CLI", async () => {

@@ -30,7 +30,7 @@ export interface FakeGitHub {
   /** Every blob ever stored, committed or not, as text (test helper): what GitHub has seen. */
   blobs(full: string): string[];
   /** Commits a set of files directly (test helper): path → content, null deletes. */
-  push(full: string, files: Record<string, string | null>, message?: string): string;
+  push(full: string, files: Record<string, string | Uint8Array | null>, message?: string): string;
   /** Number of commits reachable from the branch. */
   commitCount(full: string, branch?: string): number;
   /** Runs `fn` right before the next ref update is applied (to simulate a race). */
@@ -583,10 +583,13 @@ export function createFakeGitHub(opts: { login?: string; tokens?: string[] } = {
       const r = repos.get(full.toLowerCase());
       if (!r) throw new Error(`no repo ${full}`);
       const files = branchFiles(r, r.defaultBranch);
-      for (const [p, text] of Object.entries(changes)) {
-        if (text === null) files.delete(p);
-        else
-          files.set(p, { mode: "100644", sha: put(r, { type: "blob", data: enc.encode(text) }) });
+      for (const [p, content] of Object.entries(changes)) {
+        if (content === null) {
+          files.delete(p);
+          continue;
+        }
+        const data = typeof content === "string" ? enc.encode(content) : content;
+        files.set(p, { mode: "100644", sha: put(r, { type: "blob", data }) });
       }
       return commitFiles(r, r.defaultBranch, files, message);
     },

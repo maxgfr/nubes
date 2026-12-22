@@ -47,7 +47,7 @@
 - Encryption protects the contents, not the folder's shape: someone who can
   write to the repository cannot read the files, but can delete them, or swap
   which encrypted file a name points to (a version 1 `.nubes/manifest.json`
-  put back is accepted), or add files sealed to the folder's public key (sealed
+  put back is accepted, with the ids it gives), or add files sealed to the folder's public key (sealed
   boxes do not authenticate who wrote them), or put an older version of the
   folder back: devices then sync to it as to any other change. The history
   keeps every earlier version. They cannot turn encryption off on a device that

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::PoolConfig;
-use crate::crypt::Cipher;
+use crate::crypt::{altered, Cipher};
 
 pub const API: &str = "https://api.github.com";
 pub const META_PATH: &str = ".nubes/meta.json";
@@ -620,6 +620,35 @@ pub struct Manifest {
     pub files: BTreeMap<String, Sealed>,
 }
 
+/// `manifest.json` as read from the repository.
+fn read_manifest(data: &[u8]) -> Result<Manifest> {
+    // The version first: the entries of a later one may be of another shape.
+    let v: Value = serde_json::from_slice(data).context("invalid manifest")?;
+    if v["version"] != 1 && v["version"] != MANIFEST_VERSION {
+        bail!(
+            "unsupported .nubes/manifest.json (version {}): this folder was written by another version of nubes, update nubes on this device",
+            v["version"]
+        );
+    }
+    let mut m: Manifest = serde_json::from_value(v).context("invalid manifest")?;
+    // Only the id of its version counts in an entry: nubes writes no other, and
+    // one left there would be taken for the true one by the next commit.
+    for (path, e) in &mut m.files {
+        let valid = if m.version == 1 {
+            e.id = None;
+            let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+            (e.plain_sha.as_ref()).is_some_and(|s| s.len() == 40 && s.bytes().all(hex))
+        } else {
+            e.plain_sha = None;
+            e.id.as_ref().is_some_and(|id| !id.is_empty())
+        };
+        if !valid {
+            bail!(altered(path));
+        }
+    }
+    Ok(m)
+}
+
 /// The branch as seen by nubes: files under the prefix, relative to it.
 /// In an encrypted folder, paths lose their `.pqbox` and ids are those of the
 /// plain content, so the engine sees the same thing in both modes.
@@ -761,14 +790,7 @@ impl<'a> Remote<'a> {
         if let Some(m) = self.manifests.borrow().get(sha) {
             return Ok(m.clone());
         }
-        let m: Manifest =
-            serde_json::from_slice(&self.gh.blob(&self.full, sha)?).context("invalid manifest")?;
-        if m.version != 1 && m.version != MANIFEST_VERSION {
-            bail!(
-                "unsupported .nubes/manifest.json (version {}): this folder was written by another version of nubes",
-                m.version
-            );
-        }
+        let m = read_manifest(&self.gh.blob(&self.full, sha)?)?;
         self.manifests
             .borrow_mut()
             .insert(sha.to_string(), m.clone());
@@ -778,10 +800,9 @@ impl<'a> Remote<'a> {
     /// The plain id of an entry of `m`, or None while the folder is locked.
     fn plain_id(&self, m: &Manifest, path: &str, e: &Sealed) -> Result<Option<String>> {
         if m.version == 1 {
-            let plain = e.plain_sha.clone();
-            return plain.context("invalid manifest: no plainSha").map(Some);
+            return Ok(e.plain_sha.clone());
         }
-        let id = e.id.as_deref().context("invalid manifest: no id")?;
+        let id = e.id.as_deref().with_context(|| altered(path))?;
         match self.cipher.borrow().as_ref() {
             Some(c) => c.open_id(id, &e.blob_sha, path).map(Some),
             None => Ok(None),
@@ -1186,6 +1207,41 @@ mod tests {
     fn encoding() {
         assert_eq!(enc_path("a b/c+d.txt"), "a%20b/c%2Bd.txt");
         assert_eq!(enc("é"), "%C3%A9");
+    }
+
+    #[test]
+    fn manifest_entries_only_keep_the_id_of_their_version() {
+        let read = |version: u32, entry: &str| {
+            let text = format!(r#"{{"version":{version},"files":{{"a.txt":{{{entry}}}}}}}"#);
+            read_manifest(text.as_bytes()).map_err(|e| format!("{e:#}"))
+        };
+        let (blob, plain) = (r#""size":1,"blobSha":"bb""#, "a".repeat(40));
+        let v2 = read(2, &format!(r#"{blob},"id":"AAAA","plainSha":"{plain}""#)).unwrap();
+        assert_eq!(v2.files["a.txt"].plain_sha, None);
+        assert_eq!(v2.files["a.txt"].id.as_deref(), Some("AAAA"));
+        let v1 = read(1, &format!(r#"{blob},"id":"AAAA","plainSha":"{plain}""#)).unwrap();
+        assert_eq!(v1.files["a.txt"].plain_sha.as_ref(), Some(&plain));
+        assert_eq!(v1.files["a.txt"].id, None);
+        for (version, entry) in [
+            (2, blob.to_string()),
+            (2, format!(r#"{blob},"id":"""#)),
+            (2, format!(r#"{blob},"plainSha":"{plain}""#)),
+            (1, format!(r#"{blob},"id":"AAAA""#)),
+            (1, format!(r#"{blob},"plainSha":"{}""#, "Z".repeat(40))),
+        ] {
+            let err = read(version, &entry).unwrap_err();
+            assert!(err.contains("altered (a.txt)"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_later_manifest_version_is_named_whatever_its_entries() {
+        for files in [r#"{"a.txt":{"sealed":"AAAA"}}"#, "[1]"] {
+            let text = format!(r#"{{"version":3,"files":{files}}}"#);
+            let err = read_manifest(text.as_bytes()).unwrap_err().to_string();
+            assert!(err.contains("(version 3)"), "{err}");
+            assert!(err.contains("update nubes"), "{err}");
+        }
     }
 
     #[test]

@@ -75,6 +75,11 @@ function fromBase64(s: string): Uint8Array {
 const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 const fromHex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (h) => Number.parseInt(h, 16));
 
+const altered = (path: string) =>
+  new Error(
+    `.nubes/manifest.json was altered (${path}): restore it from the repository's history.`,
+  );
+
 /** A cipher from both halves of a key pair; refuses halves that do not match. */
 async function cipherOf(secretKey: Uint8Array, publicKey: Uint8Array): Promise<Cipher> {
   const pq = await lib();
@@ -110,9 +115,7 @@ async function cipherOf(secretKey: Uint8Array, publicKey: Uint8Array): Promise<C
       try {
         return toHex(pq.decrypt(idKey, fromBase64(id), { aad: idAad(blobSha, path) }));
       } catch {
-        throw new Error(
-          `.nubes/manifest.json was altered (${path}): restore it from the repository's history.`,
-        );
+        throw altered(path);
       }
     },
   };
@@ -200,11 +203,16 @@ export function readManifest(data: Uint8Array): Manifest {
   const m = JSON.parse(new TextDecoder().decode(data)) as Partial<Manifest>;
   if (m.version !== 1 && m.version !== 2)
     throw new Error(
-      `Unsupported .nubes/manifest.json (version ${m.version}): this folder was written by another version of nubes.`,
+      `Unsupported .nubes/manifest.json (version ${m.version}): this folder was written by another version of nubes, update nubes on this device.`,
     );
   const files = m.files ?? {};
-  // Only a sealed id counts in version 2: a plain one there was not written by nubes.
-  if (m.version === 2) for (const e of Object.values(files)) delete e.plainSha;
+  // Only the id of its version counts in an entry: nubes writes no other, and one
+  // left there would be taken for the true one by the next commit.
+  for (const [path, e] of Object.entries(files)) {
+    if (m.version === 1) delete e.id;
+    else delete e.plainSha;
+    if (m.version === 1 ? !/^[0-9a-f]{40}$/.test(e.plainSha ?? "") : !e.id) throw altered(path);
+  }
   return { version: m.version, files };
 }
 

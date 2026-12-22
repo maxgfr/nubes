@@ -152,9 +152,7 @@ impl Cipher {
             .ok()
             .and_then(|b| aead::decrypt(&self.id_key, &b, &id_aad(blob_sha, path)).ok())
             .map(|b| b.iter().map(|x| format!("{x:02x}")).collect())
-            .with_context(|| {
-                format!(".nubes/manifest.json was altered ({path}): restore it from the repository's history")
-            })
+            .with_context(|| altered(path))
     }
 
     /// `key.json`: the key pair, locked with the passphrase.
@@ -214,6 +212,11 @@ impl Cipher {
         }
         Ok(c)
     }
+}
+
+/// The manifest's entry for `path` is not one nubes wrote.
+pub fn altered(path: &str) -> String {
+    format!(".nubes/manifest.json was altered ({path}): restore it from the repository's history")
 }
 
 fn from_hex(s: &str) -> Option<Vec<u8>> {

@@ -68,13 +68,18 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
   engine compares it with the local files', as in a plain folder, and a
   download is checked against it. An entry that does not change keeps its
   bytes. A device without the key lists names and sizes, and can delete; it
-  cannot plan a sync.
+  cannot plan a sync. An entry has the id of the manifest's version only: a
+  `plainSha` in version 2 (or an `id` in version 1) is dropped when read, and an
+  entry without its own is refused. `size` is not sealed: it is shown, and
+  counted when a pool chooses a repository.
 - **Manifest version 1** had `plainSha`, the same id in clear, in place of
   `id`: a reader could check a guess of a file's content. It is still read, in
   old commits too. A device with the key rewrites it in version 2 before its
-  next change (one more commit, no file touched); older commits keep it. A
-  nubes that only knows version 1 refuses version 2 without writing anything,
-  and a commit it had prepared on the earlier state is refused by GitHub (the
+  next change, or when it joins a pool with `nubes init` (one more commit in
+  each repository, no file touched); older commits keep it. A
+  nubes that only knows version 1 refuses version 2 without writing anything
+  (its CLI says ``invalid manifest: missing field `plainSha` ``: it reads the
+  entries before the version; its web app names the version), and a commit it had prepared on the earlier state is refused by GitHub (the
   branch moved).
 - Encryption is not deterministic, so the same content stored again gets a
   new `blobSha`. The manifest records it so that unchanged content is never
@@ -86,7 +91,8 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
   the macOS Keychain or a 0600 file next to its credentials (base64url), the
   web app like its token (localStorage when signed in to stay, else the tab's
   session), with the public key.
-- `manifest.json` of another version than 1 and 2 is refused.
+- `manifest.json` of another version than 1 and 2 is refused, with its version
+  in the message, whatever its entries look like.
 - Version 2 (age, X25519) is no longer read: a folder that holds
   `.nubes/key.age` and no `key.json` is refused with a message, never taken
   for a plain folder.
