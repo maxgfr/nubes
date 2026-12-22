@@ -22,12 +22,19 @@
   hybrid key encapsulation per file (ML-KEM-1024 + ECDH P-384: breaking it
   takes breaking both, and against a quantum computer it rests on
   ML-KEM-1024), HKDF-SHA-256, then XChaCha20-Poly1305. GitHub then sees the file names, sizes, dates and
-  commit messages, not the contents, with one exception: `.nubes/manifest.json`
-  records the git id (a SHA-1) of each *plain* file, so that unchanged files
-  are not uploaded again. Someone who can read the repository cannot turn an id
-  back into a file, but can check a guess: whether you hold a given known file,
-  or which of a few possible contents a short file has (a PIN, a yes or no).
-  All of nubes' cryptography goes through
+  commit messages, not the contents.
+  `.nubes/manifest.json` records the git id (a SHA-1) of each *plain* file, so
+  that unchanged files are not uploaded again; it is sealed with a key derived
+  from the folder's.
+- **Folders encrypted before manifest version 2** had these ids in clear.
+  Someone who can read the repository cannot turn an id back into a file, but
+  can check a guess: whether you hold a given known file, or which of a few
+  possible contents a short file has (a PIN, a yes or no). The next sync
+  rewrites the manifest, but **the repository's Git history keeps the old
+  ones**: for every version of a file synced before that, the guess can still
+  be checked. If that matters, create a new encrypted folder, copy the files
+  there, and delete the old repository.
+- All of nubes' cryptography goes through
   pqbox (the Rust crate in the CLI, the npm package in the browser);
   randomness comes from the operating system's (or the browser's) CSPRNG.
 - The folder's key pair is in the repository (`.nubes/key.json`), encrypted
@@ -39,11 +46,11 @@
   does not make a weak passphrase strong. Nobody can reset it.
 - Encryption protects the contents, not the folder's shape: someone who can
   write to the repository cannot read the files, but can delete them, or swap
-  which encrypted file a name points to (`.nubes/manifest.json` is not
-  signed), or add files sealed to the folder's public key (sealed boxes do
-  not authenticate who wrote them), or put an older version of the folder
-  back: devices then sync to it as to any other change. The history keeps every
-  earlier version. They cannot turn encryption off on a device that
+  which encrypted file a name points to (a version 1 `.nubes/manifest.json`
+  put back is accepted), or add files sealed to the folder's public key (sealed
+  boxes do not authenticate who wrote them), or put an older version of the
+  folder back: devices then sync to it as to any other change. The history
+  keeps every earlier version. They cannot turn encryption off on a device that
   knows the folder as encrypted: once a key file is gone, from one repository
   of a pool or from all of them, the device refuses the folder instead of
   sending files in clear. A repository added to the pool, or emptied, gets the

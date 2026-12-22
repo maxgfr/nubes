@@ -589,8 +589,10 @@ pub const KEY_FILE: &str = ".nubes/key.json";
 pub const SEALED_SUFFIX: &str = ".pqbox";
 /// What each `<path>.pqbox` holds: `{ plainSha, size, blobSha }`.
 pub const MANIFEST_FILE: &str = ".nubes/manifest.json";
-/// The only manifest version this build reads.
-const MANIFEST_VERSION: u32 = 1;
+/// The manifest version this build writes. Version 1 is still read: it holds
+/// the plain ids in clear, so anyone who reads the repository can check a
+/// guess of a file's content.
+const MANIFEST_VERSION: u32 = 2;
 /// An encrypted folder of format version 2 (age), no longer read.
 const LEGACY_KEY_FILE: &str = ".nubes/key.age";
 const FOLDER_META: &str = ".nubes/meta.json";
@@ -599,8 +601,12 @@ const FOLDER_META: &str = ".nubes/meta.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sealed {
-    /// The git blob id of the plain content (what the engine compares).
-    pub plain_sha: String,
+    /// The git blob id of the plain content (what the engine compares): only in version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_sha: Option<String>,
+    /// Version 2: `plain_sha`, sealed with the folder's key (`Cipher::seal_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub size: u64,
     /// The blob that stores it, encrypted, as `<path>.pqbox`.
     pub blob_sha: String,
@@ -631,6 +637,9 @@ pub struct RemoteState {
     pub encrypted: bool,
     pub key_blob: Option<String>,
     pub manifest: Manifest,
+    /// The manifest is sealed and this device had no key when it was read:
+    /// `files` have their stored ids in place of the plain ones.
+    pub locked: bool,
     /// Encrypted folder: plain blob id → stored blob id.
     pub stored: HashMap<String, String>,
     /// Encrypted folder: files nubes did not write (no manifest entry): left alone.
@@ -754,7 +763,7 @@ impl<'a> Remote<'a> {
         }
         let m: Manifest =
             serde_json::from_slice(&self.gh.blob(&self.full, sha)?).context("invalid manifest")?;
-        if m.version != MANIFEST_VERSION {
+        if m.version != 1 && m.version != MANIFEST_VERSION {
             bail!(
                 "unsupported .nubes/manifest.json (version {}): this folder was written by another version of nubes",
                 m.version
@@ -764,6 +773,30 @@ impl<'a> Remote<'a> {
             .borrow_mut()
             .insert(sha.to_string(), m.clone());
         Ok(m)
+    }
+
+    /// The plain id of an entry of `m`, or None while the folder is locked.
+    fn plain_id(&self, m: &Manifest, path: &str, e: &Sealed) -> Result<Option<String>> {
+        if m.version == 1 {
+            let plain = e.plain_sha.clone();
+            return plain.context("invalid manifest: no plainSha").map(Some);
+        }
+        let id = e.id.as_deref().context("invalid manifest: no id")?;
+        match self.cipher.borrow().as_ref() {
+            Some(c) => c.open_id(id, &e.blob_sha, path).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the manifest is of an older version, to rewrite before the next change.
+    pub fn outdated(&self, state: &RemoteState) -> bool {
+        state.encrypted && state.manifest.version == 1 && !state.files.is_empty()
+    }
+
+    /// Rewrites an `outdated` manifest in the current version (`RefMoved` if someone else committed first).
+    pub fn upgrade_manifest(&self, state: &RemoteState) -> Result<()> {
+        self.commit(&[], "nubes: seal the content ids of the manifest", state)?;
+        Ok(())
     }
 
     pub fn state(&self) -> Result<RemoteState> {
@@ -840,15 +873,20 @@ impl<'a> Remote<'a> {
                 s.foreign.push(rel.to_string());
                 continue;
             };
-            s.blobs.insert(m.plain_sha.clone());
-            s.stored.insert(m.plain_sha.clone(), e.sha.clone());
-            self.known
-                .borrow_mut()
-                .insert(m.plain_sha.clone(), (e.sha.clone(), m.size));
+            let plain = self.plain_id(&s.manifest, path, m)?;
+            if let Some(plain) = &plain {
+                s.blobs.insert(plain.clone());
+                s.stored.insert(plain.clone(), e.sha.clone());
+                self.known
+                    .borrow_mut()
+                    .insert(plain.clone(), (e.sha.clone(), m.size));
+            } else {
+                s.locked = true;
+            }
             s.files.insert(
                 path.to_string(),
                 RemoteFile {
-                    sha: m.plain_sha.clone(),
+                    sha: plain.unwrap_or(e.sha),
                     size: m.size,
                     mode: e.mode,
                 },
@@ -913,6 +951,7 @@ impl<'a> Remote<'a> {
 
     /// Forgets the key this device keeps for the folder.
     pub fn forget_key(&self) -> Result<bool> {
+        *self.cipher.borrow_mut() = None;
         crate::creds::remove_key(&self.key_id.0, &self.key_id.1)
     }
 
@@ -1047,13 +1086,17 @@ impl<'a> Remote<'a> {
         else {
             return Ok(None);
         };
-        let Some(e) = self.manifest(&m)?.files.get(path).cloned() else {
+        let m = self.manifest(&m)?;
+        let Some(e) = m.files.get(path) else {
             return Ok(None);
         };
+        let plain = self
+            .plain_id(&m, path, e)?
+            .context("this folder is encrypted and locked: run `nubes unlock`")?;
         self.known
             .borrow_mut()
-            .insert(e.plain_sha.clone(), (e.blob_sha, e.size));
-        Ok(Some(e.plain_sha))
+            .insert(plain.clone(), (e.blob_sha.clone(), e.size));
+        Ok(Some(plain))
     }
 
     /// Commits `changes` (nubes paths, plain ids) on `state`; `RefMoved` if the branch moved.
@@ -1081,7 +1124,8 @@ impl<'a> Remote<'a> {
                         manifest.files.insert(
                             c.path.clone(),
                             Sealed {
-                                plain_sha: plain.clone(),
+                                plain_sha: Some(plain.clone()),
+                                id: None,
                                 size,
                                 blob_sha: blob.clone(),
                             },
@@ -1092,6 +1136,12 @@ impl<'a> Remote<'a> {
                             sha: Some(blob),
                         });
                     }
+                }
+            }
+            // What is new, or comes from a version 1 manifest, is sealed now.
+            for (path, e) in &mut manifest.files {
+                if let Some(plain) = e.plain_sha.take() {
+                    e.id = Some(self.with_cipher(|c| c.seal_id(&plain, &e.blob_sha, path))?);
                 }
             }
             let text = format!("{}\n", serde_json::to_string_pretty(&manifest)?);

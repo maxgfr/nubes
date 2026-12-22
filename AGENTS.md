@@ -14,8 +14,9 @@
   `pqbox-max`), never a hand-written primitive. `cli/src/crypt.rs` and
   `src/crypto.ts` mirror each other: same labels (`nubes/v<N>/<purpose>`),
   same key file, Argon2id costs fixed by the key file's version (never read
-  from it). The passphrase key's known answer and `test/fixtures/encrypted-v1`
-  are frozen: a change there locks every encrypted folder out.
+  from it). The passphrase key's known answer, `test/fixtures/encrypted-v1` and
+  `test/fixtures/manifest-v2` are frozen: a change there locks every encrypted
+  folder out.
 - `test/fake-github.ts`: in-memory GitHub used by every test. Never call the
   real API from tests.
 - Commits follow Conventional Commits: `fix`/`feat` on `cli/` or `crates/`

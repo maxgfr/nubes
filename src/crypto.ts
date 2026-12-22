@@ -17,6 +17,10 @@ export interface Cipher {
   readonly publicKey: string;
   encrypt(data: Uint8Array): Promise<Uint8Array>;
   decrypt(data: Uint8Array): Promise<Uint8Array>;
+  /** `plainSha` as the manifest stores it for the blob `blobSha` named `path` (manifest version 2). */
+  sealId(plainSha: string, blobSha: string, path: string): string;
+  /** The plain id {@link Cipher.sealId} sealed; throws if it is for another blob or path, or altered. */
+  openId(id: string, blobSha: string, path: string): string;
 }
 
 /** `.nubes/key.json`. */
@@ -44,6 +48,11 @@ const KEY_V1_COSTS = { mCost: 64 * 1024, tCost: 3, pCost: 1 } as const;
 const WRAP_INFO = new TextEncoder().encode("nubes/v1/folder-key");
 /** Associated data of the locked key pair (as the CLI). */
 const KEY_AAD = new TextEncoder().encode("nubes/v1/key-file");
+/** HKDF-SHA-256 `info` of the key that seals the manifest's plain ids (as the CLI). */
+const MANIFEST_INFO = new TextEncoder().encode("nubes/v2/manifest-key");
+/** Associated data of a sealed plain id: it only opens for its blob and its path. */
+const idAad = (blobSha: string, path: string) =>
+  new TextEncoder().encode(`nubes/v2/plain-id\n${blobSha}\n${path}`);
 
 const lib = () => import("pqbox");
 
@@ -62,6 +71,9 @@ function fromBase64(s: string): Uint8Array {
   return out;
 }
 
+const toHex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+const fromHex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (h) => Number.parseInt(h, 16));
+
 /** A cipher from both halves of a key pair; refuses halves that do not match. */
 async function cipherOf(secretKey: Uint8Array, publicKey: Uint8Array): Promise<Cipher> {
   const pq = await lib();
@@ -72,6 +84,7 @@ async function cipherOf(secretKey: Uint8Array, publicKey: Uint8Array): Promise<C
     throw new Error("Invalid folder key.");
   }
   const pair: KeyPair = { secretKey: toBase64(secretKey), publicKey: toBase64(publicKey) };
+  const idKey = pq.hkdfSha256(secretKey, { info: MANIFEST_INFO, length: 32 });
   return {
     secret: JSON.stringify(pair),
     publicKey: pair.publicKey,
@@ -82,6 +95,22 @@ async function cipherOf(secretKey: Uint8Array, publicKey: Uint8Array): Promise<C
       } catch {
         throw new Error(
           "This file cannot be decrypted with this folder's key (or it was altered).",
+        );
+      }
+    },
+    sealId: (plainSha, blobSha, path) =>
+      toBase64(
+        pq.encrypt(idKey, fromHex(plainSha), {
+          aad: idAad(blobSha, path),
+          algorithm: "xchacha20poly1305",
+        }),
+      ),
+    openId: (id, blobSha, path) => {
+      try {
+        return toHex(pq.decrypt(idKey, fromBase64(id), { aad: idAad(blobSha, path) }));
+      } catch {
+        throw new Error(
+          `.nubes/manifest.json was altered (${path}): restore it from the repository's history.`,
         );
       }
     },

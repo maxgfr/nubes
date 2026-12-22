@@ -266,11 +266,14 @@ export class Pool {
       owner: view.owner,
       fixups: view.fixups,
     };
+    // Rewriting an old manifest is part of getting ready (`ensureMeta`).
+    const outdated = members.some((s) => s.outdated);
     // A folder of one repository: its own state, as before (the rest of the app reads it).
     if (!spec && members[0]) {
       const m = members[0];
       Object.assign(out, { ...m, files, members, owner: view.owner, fixups: view.fixups });
     }
+    if (outdated) out.hasMeta = false;
     this.#last = out;
     // Sizes are asked again for the next batch of new files (within a batch, the bytes sent count).
     this.#used = null;
@@ -303,7 +306,8 @@ export class Pool {
 
   /**
    * Gets every member ready to be written: the first one exists, each has
-   * its meta.json, and in an encrypted pool the key. Plain folders created
+   * its meta.json, and in an encrypted folder the key and a manifest of the
+   * current version. Plain folders created
    * before nubes knew about them work the same.
    */
   async ensureMeta(state?: RemoteState): Promise<void> {
@@ -315,6 +319,7 @@ export class Pool {
     for (const [i, m] of this.members.entries()) {
       const ms = s.members?.[i];
       if (!ms?.head || !ms.hasMeta) await m.ensureMeta(ms);
+      else if (ms.outdated) await m.upgradeManifest(ms);
     }
     if (!this.spec) return;
     s = await this.state();

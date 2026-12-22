@@ -14,7 +14,7 @@ use nubes_core::{Entry, Member, MergeInput, PlaceInput, Placement, PoolChange, S
 
 use crate::config::{Config, MemberState, PoolConfig, State};
 use crate::crypt::Cipher;
-use crate::github::{no_longer_encrypted, GitHub, Remote, RemoteFile, RemoteState};
+use crate::github::{no_longer_encrypted, GitHub, RefMoved, Remote, RemoteFile, RemoteState};
 
 pub struct Pool<'a> {
     pub gh: &'a GitHub,
@@ -43,6 +43,11 @@ impl PoolState {
 
     pub fn file(&self, path: &str) -> Option<&RemoteFile> {
         self.members[self.owner(path)?].files.get(path)
+    }
+
+    /// A member's ids could not be read without the key: unlock, then read the state again.
+    pub fn locked(&self) -> bool {
+        self.members.iter().any(|m| m.locked)
     }
 
     pub fn encrypted(&self) -> bool {
@@ -74,10 +79,22 @@ impl<'a> Pool<'a> {
     /// [`Pool::discover`] to find members other devices created since.
     pub fn open(gh: &'a GitHub, config: &Config, state: &State) -> Self {
         let (account, prefix) = config.key_id();
-        let encrypted =
-            config.encrypted || matches!(crate::creds::load_key(&account, &prefix), Ok(Some(_)));
+        let key = crate::creds::load_key(&account, &prefix).ok().flatten();
+        let encrypted = config.encrypted || key.is_some();
+        // With the key from the start, a sealed manifest is readable at once.
+        let with_key = |r: Remote<'a>| {
+            if let Some(Ok(c)) = key.as_deref().map(Cipher::parse) {
+                r.set_cipher(c);
+            }
+            r
+        };
         let Some(p) = &config.pool else {
-            let r = Remote::new(gh, &config.repo, &config.branch, &config.prefix);
+            let r = with_key(Remote::new(
+                gh,
+                &config.repo,
+                &config.branch,
+                &config.prefix,
+            ));
             return Self {
                 gh,
                 auto: None,
@@ -94,7 +111,7 @@ impl<'a> Pool<'a> {
                 break; // a hand-edited state: discover again
             }
             pool.verified.borrow_mut().insert(r.full.clone());
-            pool.members.push(r);
+            pool.members.push(with_key(r));
         }
         pool
     }
@@ -211,7 +228,8 @@ impl<'a> Pool<'a> {
     }
 
     /// Gets the members ready to be written: meta.json in each, and in an
-    /// encrypted pool the key everywhere. Whether a member changed (read
+    /// encrypted folder the key everywhere and a manifest of the current
+    /// version. Whether a member changed (read
     /// the state again).
     pub fn ready(&self, ps: &PoolState) -> Result<bool> {
         let mut changed = false;
@@ -227,8 +245,16 @@ impl<'a> Pool<'a> {
         let Some((first, secret)) = self.unlock(ps)? else {
             return Ok(false);
         };
+        // The ids were read without the key: they are not the plain ones.
+        changed = ps.locked();
         let mut key_file: Option<Vec<u8>> = None;
         for (m, s) in self.members.iter().zip(&ps.members) {
+            if m.outdated(s) {
+                match m.upgrade_manifest(s) {
+                    Err(e) if e.downcast_ref::<RefMoved>().is_none() => return Err(e),
+                    _ => changed = true,
+                }
+            }
             if s.encrypted || self.auto.is_none() {
                 continue;
             }
@@ -261,10 +287,11 @@ impl<'a> Pool<'a> {
 
     /// Forgets the pool's key on this device.
     pub fn forget_key(&self) -> Result<bool> {
-        match self.members.first() {
-            Some(m) => m.forget_key(),
-            None => Ok(false),
+        let mut had = false;
+        for m in &self.members {
+            had |= m.forget_key()?;
         }
+        Ok(had)
     }
 
     /// Assigns each remote change to a member (`create` new ones first if needed).

@@ -32,7 +32,7 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
 ```
 <folder>/.nubes/meta.json      { "format": "nubes", "version": 4, "mode": "pqbox", "suite": "pqbox-max", "publicKey": "<base64>", "createdAt": … }
 <folder>/.nubes/key.json       the folder's key pair, locked by the passphrase (below)
-<folder>/.nubes/manifest.json  { "version": 1, "files": { "<path>": { "plainSha", "size", "blobSha" } } }
+<folder>/.nubes/manifest.json  { "version": 2, "files": { "<path>": { "id", "size", "blobSha" } } }
 <folder>/<path>.pqbox          each file: a pqbox sealed box to the folder's public key
 ```
 
@@ -54,14 +54,28 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
   app) with the costs of key file version 1: 64 MiB, 3 passes, 1 lane. The
   costs belong to the version and are never read from the file: other costs
   mean a new version. A `key.json` of another format or version is refused.
-- Only the contents are encrypted: paths, sizes and dates stay visible, and
-  so does `plainSha`, which lets a reader check a guess of a file's content.
+- Only the contents are encrypted: paths, sizes and dates stay visible.
 - A device remembers that a folder is encrypted (`"encrypted": true` in the
   CLI's `config.json`, in the web app's link) and refuses it without
   `key.json`. Any device refuses a folder that has a `manifest.json` and no
   `key.json`: the manifest is only ever written next to one.
-- `plainSha` is the git blob id of the plain content. The engine compares
-  these ids, as in a plain folder; the planner does not change.
+- **Manifest.** `id` is the git blob id of the plain content (20 bytes),
+  sealed: base64 of a pqbox AEAD ciphertext (XChaCha20-Poly1305) under
+  `HKDF-SHA-256(<pqbox secret key>, info = "nubes/v2/manifest-key")`, with
+  associated data `nubes/v2/plain-id\n<blobSha>\n<path>` (so it opens for that
+  blob and that path only; one that does not open makes the folder refused).
+  A keyed hash would hide it as well, but the plain id is needed back: the
+  engine compares it with the local files', as in a plain folder, and a
+  download is checked against it. An entry that does not change keeps its
+  bytes. A device without the key lists names and sizes, and can delete; it
+  cannot plan a sync.
+- **Manifest version 1** had `plainSha`, the same id in clear, in place of
+  `id`: a reader could check a guess of a file's content. It is still read, in
+  old commits too. A device with the key rewrites it in version 2 before its
+  next change (one more commit, no file touched); older commits keep it. A
+  nubes that only knows version 1 refuses version 2 without writing anything,
+  and a commit it had prepared on the earlier state is refused by GitHub (the
+  branch moved).
 - Encryption is not deterministic, so the same content stored again gets a
   new `blobSha`. The manifest records it so that unchanged content is never
   encrypted or uploaded again (a move reuses the blob).
@@ -72,7 +86,7 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
   the macOS Keychain or a 0600 file next to its credentials (base64url), the
   web app like its token (localStorage when signed in to stay, else the tab's
   session), with the public key.
-- `manifest.json` of another version than 1 is refused.
+- `manifest.json` of another version than 1 and 2 is refused.
 - Version 2 (age, X25519) is no longer read: a folder that holds
   `.nubes/key.age` and no `key.json` is refused with a message, never taken
   for a plain folder.

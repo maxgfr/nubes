@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "files": {
+    "a file.txt": {
+      "id": "UFFCAjEBEyKfZ/QOeNngQ8RR6HBJkkrM0QSfOn1b4ub18rNcgMPgo+tSJZxlnmsCt2RfDiHrLeMjFY+MWrdSvd9Q",
+      "size": 6,
+      "blobSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "notes/été.md": {
+      "id": "UFFCAjEBWEOzOtOp+u0sao2mHG3zcsGpwdoA+RWv1bH/NsGH1knOvThVic1Ve705RU5Ibm6DrMRPbtOKiJ3W7h0R",
+      "size": 6,
+      "blobSha": "0123456789abcdef0123456789abcdef01234567"
+    }
+  }
+}

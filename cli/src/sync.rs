@@ -196,6 +196,10 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
         if ps.encrypted() {
             folder.remember_encrypted()?;
         }
+        if opts.dry_run && ps.locked() {
+            pool.unlock(&ps)?;
+            ps = pool.state(&device, &stamp)?;
+        }
         if !opts.dry_run {
             let mut ready = false;
             for _ in 0..3 {

@@ -36,6 +36,12 @@ const KEY_V1_COSTS: Params = Params {
 const WRAP_INFO: &[u8] = b"nubes/v1/folder-key";
 /// Associated data of the locked key pair.
 const KEY_AAD: &[u8] = b"nubes/v1/key-file";
+/// HKDF-SHA-256 `info` of the key that seals the manifest's plain ids.
+const MANIFEST_INFO: &[u8] = b"nubes/v2/manifest-key";
+/// Associated data of a sealed plain id: it only opens for its blob and its path.
+fn id_aad(blob_sha: &str, path: &str) -> Vec<u8> {
+    format!("nubes/v2/plain-id\n{blob_sha}\n{path}").into_bytes()
+}
 
 /// The operating system's CSPRNG.
 fn rng() -> UnwrapErr<getrandom::SysRng> {
@@ -73,18 +79,26 @@ struct KeyPair {
 /// What encrypts and decrypts a folder's files.
 pub struct Cipher {
     key: kem::SecretKey,
+    /// Seals the plain ids of a version 2 manifest.
+    id_key: Zeroizing<Vec<u8>>,
 }
 
 impl Cipher {
     pub fn generate() -> Result<Self> {
         let key = kem::SecretKey::generate(Suite::Max, &mut rng())
             .map_err(|e| anyhow!("generating a key: {e}"))?;
-        Ok(Self { key })
+        Self::new(key)
+    }
+
+    fn new(key: kem::SecretKey) -> Result<Self> {
+        let id_key = kdf::hkdf_sha256(&key.to_bytes()[..], b"", MANIFEST_INFO, 32)
+            .map_err(|e| anyhow!("deriving the manifest key: {e}"))?;
+        Ok(Self { key, id_key })
     }
 
     fn from_bytes(secret: &[u8]) -> Result<Self> {
         let key = kem::SecretKey::from_bytes(secret).map_err(|e| anyhow!("invalid key: {e}"))?;
-        Ok(Self { key })
+        Self::new(key)
     }
 
     /// From the string a device keeps ([`Cipher::secret`]).
@@ -116,6 +130,31 @@ impl Cipher {
         pqbox::open(&self.key, data)
             .map(|p| p.to_vec())
             .map_err(|_| anyhow!("decrypting: this file was not encrypted with this folder's key, or it was altered"))
+    }
+
+    /// `plain_sha` as the manifest stores it for the blob `blob_sha` named `path` (manifest version 2).
+    pub fn seal_id(&self, plain_sha: &str, blob_sha: &str, path: &str) -> Result<String> {
+        let sealed = aead::encrypt(
+            aead::Algorithm::XChaCha20Poly1305,
+            &self.id_key,
+            &from_hex(plain_sha).context("invalid content id")?,
+            &id_aad(blob_sha, path),
+            &mut rng(),
+        )
+        .map_err(|e| anyhow!("encrypting a content id: {e}"))?;
+        Ok(STANDARD.encode(sealed))
+    }
+
+    /// The plain id `seal_id` sealed; fails if it is for another blob or path, or altered.
+    pub fn open_id(&self, id: &str, blob_sha: &str, path: &str) -> Result<String> {
+        STANDARD
+            .decode(id)
+            .ok()
+            .and_then(|b| aead::decrypt(&self.id_key, &b, &id_aad(blob_sha, path)).ok())
+            .map(|b| b.iter().map(|x| format!("{x:02x}")).collect())
+            .with_context(|| {
+                format!(".nubes/manifest.json was altered ({path}): restore it from the repository's history")
+            })
     }
 
     /// `key.json`: the key pair, locked with the passphrase.
@@ -175,6 +214,13 @@ impl Cipher {
         }
         Ok(c)
     }
+}
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
 }
 
 /// The passphrase from `NUBES_PASSPHRASE`, or asked on the terminal (twice when `confirm`).
@@ -315,6 +361,52 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(plain, b"hello from nubes key file version 1\n");
+    }
+
+    #[test]
+    fn plain_ids_are_sealed_for_their_blob_and_path() {
+        let c = Cipher::generate().unwrap();
+        let (plain, blob) = ("ce013625030ba8dba906f756967f9e9ca394464a", "b".repeat(40));
+        let id = c.seal_id(plain, &blob, "a.txt").unwrap();
+        assert!(!id.contains(plain));
+        assert_ne!(id, c.seal_id(plain, &blob, "a.txt").unwrap());
+        assert_eq!(c.open_id(&id, &blob, "a.txt").unwrap(), plain);
+        assert!(c.open_id(&id, &blob, "b.txt").is_err());
+        assert!(c.open_id(&id, &"c".repeat(40), "a.txt").is_err());
+        assert!(Cipher::generate()
+            .unwrap()
+            .open_id(&id, &blob, "a.txt")
+            .is_err());
+        assert!(c.open_id("", &blob, "a.txt").is_err());
+        assert!(c.seal_id("not hex", &blob, "a.txt").is_err());
+    }
+
+    #[test]
+    fn reads_the_frozen_v2_manifest() {
+        // test/fixtures/manifest-v2, sealed with the key of encrypted-v1 by the web app.
+        let c = Cipher::unlock(
+            include_bytes!("../../test/fixtures/encrypted-v1/key.json"),
+            "correct horse battery staple",
+        )
+        .unwrap();
+        let m: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../../test/fixtures/manifest-v2/manifest.json"
+        ))
+        .unwrap();
+        let open = |path: &str| {
+            let e = &m["files"][path];
+            c.open_id(
+                e["id"].as_str().unwrap(),
+                e["blobSha"].as_str().unwrap(),
+                path,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            open("a file.txt"),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+        assert_eq!(open("notes/été.md"), format!("{}ff", "0".repeat(38)));
     }
 
     #[test]

@@ -134,8 +134,11 @@ contents only, not the transport (TLS to GitHub) or git's ids. The folder's key 
 repository (copied into each new repository of the folder: one passphrase
 for all of them), locked by your passphrase (Argon2id), which each device
 asks for once.
-GitHub then sees file names, sizes and a SHA-1 fingerprint of each file, not
-contents (a fingerprint lets it check a guess: see `SECURITY.md`). A plain folder cannot be
+GitHub then sees file names and sizes, not contents (for a folder encrypted by
+an older nubes, its Git history also keeps a SHA-1 fingerprint of each file, with
+which a guess can be checked: see `SECURITY.md`). Update nubes on every device:
+an older one refuses the folder, and changes nothing in it, once a newer one has
+written there. A plain folder cannot be
 converted: create a new one and copy the files. See [`FORMAT.md`](FORMAT.md)
 and [`SECURITY.md`](SECURITY.md).
 

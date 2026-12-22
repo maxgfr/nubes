@@ -262,6 +262,55 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(read(a, "taxes.txt")).toBe("new secret");
   });
 
+  test("the manifest never holds content ids; one of version 1 is rewritten by the next sync, nothing lost", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const MANIFEST = ".nubes/manifest.json";
+    const a = folder();
+    write(a, "pin.txt", "1234");
+    write(a, "docs/b.txt", "second");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    await nubes(a, ["sync"]);
+    const id = (s: string) => gitBlobSha(new TextEncoder().encode(s));
+    for (const blob of fake.blobs(repo)) expect(blob).not.toContain(id("1234"));
+    const manifest = () => JSON.parse(fake.files(repo)[MANIFEST] as string);
+    expect(manifest().version).toBe(2);
+
+    // As an older nubes left it.
+    const v1 = Object.fromEntries(
+      Object.entries<{ size: number; blobSha: string }>(manifest().files).map(
+        ([p, { size, blobSha }]) => [
+          p,
+          { plainSha: id(p === "pin.txt" ? "1234" : "second"), size, blobSha },
+        ],
+      ),
+    );
+    const at = fake.push(repo, { [MANIFEST]: JSON.stringify({ version: 1, files: v1 }) });
+    const b = folder();
+    await nubes(b, ["init", repo], "desk", "test-token", pass);
+    expect(await nubes(b, ["status"], "desk")).toContain("would upload 0, download 2");
+    expect(manifest().version).toBe(1); // `status` writes nothing
+    await nubes(b, ["sync"], "desk");
+    expect(manifest().version).toBe(2);
+    expect(fake.files(repo)[MANIFEST]).not.toContain(id("1234"));
+    expect(read(b, "pin.txt")).toBe("1234");
+    // The first device sees the same files, and the next syncs add no commit.
+    const commits = fake.commitCount(repo);
+    expect(await nubes(a, ["sync"])).toContain("up to date");
+    await nubes(b, ["sync"], "desk");
+    expect(fake.commitCount(repo)).toBe(commits);
+    // An old commit is still readable, through its own manifest.
+    write(a, "pin.txt", "5678");
+    await nubes(a, ["sync"]);
+    await nubes(a, ["restore", "pin.txt", "--at", at]);
+    expect(read(a, "pin.txt")).toBe("1234");
+
+    // Without the key: names, not contents nor a wrong plan.
+    await nubes(a, ["lock"]);
+    expect(await nubes(a, ["ls"])).toContain("docs/b.txt");
+    await expect(nubes(a, ["status"])).rejects.toThrow(/encrypted/);
+    expect(await nubes(a, ["status"], "laptop", "test-token", pass)).toContain("would upload 1");
+  });
+
   test("a folder encrypted with age by an older nubes is refused, not taken for a plain one", async () => {
     fake.push(repo, {
       ".nubes/meta.json": '{"format":"nubes","version":2,"mode":"age"}',

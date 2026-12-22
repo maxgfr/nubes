@@ -30,8 +30,13 @@ export interface RemoteFile {
 
 /** One file of an encrypted folder, as the manifest records it. */
 export interface Sealed {
-  /** The git blob id of the plain content (what the engine compares). */
-  plainSha: string;
+  /**
+   * The git blob id of the plain content (what the engine compares). In a
+   * version 2 manifest it is only in memory, and only once unlocked.
+   */
+  plainSha?: string;
+  /** Version 2: `plainSha`, sealed with the folder's key ({@link Cipher.sealId}). */
+  id?: string;
   size: number;
   /** The blob that stores it, encrypted, as `<path>.pqbox`. */
   blobSha: string;
@@ -58,6 +63,8 @@ export interface RemoteState {
   encrypted?: boolean;
   keyBlob?: string | null;
   manifest?: Manifest;
+  /** The manifest is of an older version and this device has the key: it is rewritten before the next change. */
+  outdated?: boolean;
   /** Encrypted folder: plain id → stored blob id. */
   stored?: Map<string, string>;
   /** Encrypted folder: files nubes did not write (no manifest entry), left alone. */
@@ -69,8 +76,12 @@ export const META_PATH = ".nubes/meta.json";
 export const OWN_DIR = ".nubes/";
 export const KEY_FILE = ".nubes/key.json";
 export const MANIFEST_FILE = ".nubes/manifest.json";
-/** The only manifest version this build reads. */
-const MANIFEST_VERSION = 1;
+/**
+ * The manifest version this build writes. Version 1 is still read: it holds
+ * the plain ids in clear, so anyone who reads the repository can check a
+ * guess of a file's content.
+ */
+const MANIFEST_VERSION = 2;
 /** An encrypted folder of format version 2 (age), no longer read. */
 const LEGACY_KEY_FILE = ".nubes/key.age";
 /** Suffix of each file of an encrypted folder: a pqbox sealed box. */
@@ -130,6 +141,8 @@ export class Remote {
   /** Plain id → stored id and size, for content seen or uploaded. */
   readonly #known = new Map<string, { blob: string; size: number }>();
   readonly #manifests = new Map<string, Manifest>();
+  /** Stored ids given in place of the plain ones, for files read while locked. */
+  readonly #opaque = new Set<string>();
 
   constructor(
     readonly gh: GitHub,
@@ -164,13 +177,21 @@ export class Remote {
     const m = JSON.parse(
       new TextDecoder().decode(await this.gh.blob(this.target.full, sha)),
     ) as Partial<Manifest>;
-    if (m.version !== MANIFEST_VERSION)
+    if (m.version !== 1 && m.version !== MANIFEST_VERSION)
       throw new Error(
         `Unsupported .nubes/manifest.json (version ${m.version}): this folder was written by another version of nubes.`,
       );
     const out: Manifest = { version: m.version, files: m.files ?? {} };
+    // Only a sealed id counts in version 2: a plain one there was not written by nubes.
+    if (m.version !== 1) for (const e of Object.values(out.files)) delete e.plainSha;
     this.#manifests.set(sha, out);
     return out;
+  }
+
+  /** The plain id of an entry of the manifest, or null while the folder is locked. */
+  #plainId(path: string, e: Sealed): string | null {
+    if (!e.plainSha && this.cipher) e.plainSha = this.cipher.openId(e.id ?? "", e.blobSha, path);
+    return e.plainSha ?? null;
   }
 
   async state(): Promise<RemoteState> {
@@ -195,7 +216,7 @@ export class Remote {
     const manifestBlob = encrypted ? find(MANIFEST_FILE) : null;
     const manifest: Manifest = manifestBlob
       ? await this.#manifest(manifestBlob)
-      : { version: 1, files: {} };
+      : { version: MANIFEST_VERSION, files: {} };
     const stored = new Map<string, string>();
     const foreign: string[] = [];
     let hasMeta = false;
@@ -222,10 +243,13 @@ export class Remote {
         foreign.push(rel);
         continue;
       }
-      blobs.add(m.plainSha);
-      stored.set(m.plainSha, e.sha);
-      this.#known.set(m.plainSha, { blob: e.sha, size: m.size });
-      files.set(path, { sha: m.plainSha, size: m.size, mode: e.mode });
+      const plain = this.#plainId(path, m);
+      if (plain) {
+        blobs.add(plain);
+        stored.set(plain, e.sha);
+        this.#known.set(plain, { blob: e.sha, size: m.size });
+      } else this.#opaque.add(e.sha);
+      files.set(path, { sha: plain ?? e.sha, size: m.size, mode: e.mode });
     }
     this.encrypted = encrypted;
     return {
@@ -238,6 +262,7 @@ export class Remote {
       encrypted,
       keyBlob,
       manifest,
+      outdated: manifest.version !== MANIFEST_VERSION && !!this.cipher && files.size > 0,
       stored,
       foreign,
     };
@@ -369,6 +394,15 @@ export class Remote {
       throw new NoLongerEncryptedError(this.target.full);
   }
 
+  /** Rewrites an `outdated` manifest in the current version; if someone else commits first, the next change does it. */
+  async upgradeManifest(state: RemoteState): Promise<void> {
+    try {
+      await this.commit([], "nubes: seal the content ids of the manifest", state);
+    } catch (err) {
+      if (!(err instanceof RefMovedError)) throw err;
+    }
+  }
+
   /** Whether content `sha` (plain id) is already stored. */
   has(sha: string, state: RemoteState): boolean {
     return state.encrypted
@@ -394,10 +428,10 @@ export class Remote {
   async get(sha: string): Promise<Uint8Array> {
     const { full } = this.target;
     if (!this.encrypted) return this.gh.blob(full, sha);
-    const k = this.#known.get(sha);
-    if (!k) throw new Error(`No encrypted content for ${sha}`);
+    const blob = this.#known.get(sha)?.blob ?? (this.#opaque.has(sha) ? sha : null);
+    if (!blob) throw new Error(`No encrypted content for ${sha}`);
     const cipher = this.#cipher();
-    return cipher.decrypt(await this.gh.blob(full, k.blob));
+    return cipher.decrypt(await this.gh.blob(full, blob));
   }
 
   /** The plain id of `path` at commit `rev`, if it existed there. */
@@ -407,15 +441,18 @@ export class Remote {
     const m = await this.gh.fileAt(full, this.full(MANIFEST_FILE), rev);
     const e = m ? (await this.#manifest(m)).files[path] : undefined;
     if (!e) return null;
-    this.#known.set(e.plainSha, { blob: e.blobSha, size: e.size });
-    return e.plainSha;
+    const plain = this.#plainId(path, e);
+    if (!plain) throw new LockedError();
+    this.#known.set(plain, { blob: e.blobSha, size: e.size });
+    return plain;
   }
 
   /**
    * Commits `changes` (nubes paths, plain ids) on `state` and moves the
    * branch, only if nobody moved it in between (RefMovedError otherwise).
    * In an encrypted folder, files go to `<path>.pqbox` and the manifest
-   * follows in the same commit.
+   * follows in the same commit, in the current version (a locked device can
+   * only keep the one it read).
    */
   async commit(changes: TreeChange[], message: string, state: RemoteState): Promise<string> {
     this.#refuseClear(state);
@@ -432,13 +469,25 @@ export class Remote {
           continue;
         }
         const k = this.#known.get(c.sha);
-        if (!k) throw new Error(`${c.path} was not uploaded`);
+        if (!k) {
+          if (this.#opaque.has(c.sha)) throw new LockedError();
+          throw new Error(`${c.path} was not uploaded`);
+        }
         files[c.path] = { plainSha: c.sha, size: k.size, blobSha: k.blob };
         out.push({ path, sha: k.blob, ...(c.mode ? { mode: c.mode } : {}) });
       }
+      const version = this.cipher
+        ? MANIFEST_VERSION
+        : (state.manifest?.version ?? MANIFEST_VERSION);
       const sorted: Record<string, Sealed> = {};
-      for (const p of Object.keys(files).sort()) sorted[p] = files[p] as Sealed;
-      const text = `${JSON.stringify({ version: 1, files: sorted }, null, 2)}\n`;
+      for (const p of Object.keys(files).sort()) {
+        const { plainSha = "", id, size, blobSha } = files[p] as Sealed;
+        sorted[p] =
+          version === 1
+            ? { plainSha, size, blobSha }
+            : { id: id ?? this.#cipher().sealId(plainSha, blobSha, p), size, blobSha };
+      }
+      const text = `${JSON.stringify({ version, files: sorted }, null, 2)}\n`;
       out.push({
         path: this.full(MANIFEST_FILE),
         sha: await this.gh.createBlob(full, enc.encode(text)),

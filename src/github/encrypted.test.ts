@@ -2,11 +2,11 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakeGitHub } from "../../test/fake-github";
-import { cipherFor, lockKey, newCipher, unlockKey, wrapKey } from "../crypto";
+import { type Cipher, cipherFor, lockKey, newCipher, unlockKey, wrapKey } from "../crypto";
 import { gitBlobSha, loadEngineSync, MAX_BLOB, MAX_ENCRYPTED_BLOB } from "../engine";
 import { GitHub } from "./client";
 import { Pool } from "./pool";
-import { LockedError, NoLongerEncryptedError, Remote } from "./repo";
+import { LockedError, NoLongerEncryptedError, Remote, type Sealed } from "./repo";
 
 setDefaultTimeout(30_000);
 loadEngineSync(readFileSync(join(import.meta.dir, "../engine/pkg/nubes_engine_bg.wasm")));
@@ -71,7 +71,12 @@ describe("encrypted folder", () => {
     expect(meta).toMatchObject({ version: 4, mode: "pqbox", suite: "pqbox-max" });
     expect(meta.publicKey).toBe(a.cipher?.publicKey);
     const manifest = JSON.parse(stored[".nubes/manifest.json"] as string);
-    expect(manifest.files["b.txt"]).toMatchObject({ plainSha: gitBlobSha(bytes("B")), size: 1 });
+    expect(manifest.version).toBe(2);
+    expect(Object.keys(manifest.files["b.txt"]).sort()).toEqual(["blobSha", "id", "size"]);
+    expect(manifest.files["b.txt"].size).toBe(1);
+    // Nor an id of the content, which would tell whether a guess of it is right.
+    for (const blob of fake.blobs("octo/files"))
+      for (const plain of ["the plan", "B"]) expect(blob).not.toContain(gitBlobSha(bytes(plain)));
 
     const s = await a.state();
     expect(s.encrypted).toBe(true);
@@ -244,8 +249,161 @@ describe("compatibility", () => {
     const a = remote();
     await a.initEncryption(PASS);
     await write(a, { "x.txt": "x" });
-    fake.push("octo/files", { ".nubes/manifest.json": '{"version":2,"files":{}}' });
+    fake.push("octo/files", { ".nubes/manifest.json": '{"version":3,"files":{}}' });
     await expect(remote().state()).rejects.toThrow("Unsupported .nubes/manifest.json");
+  });
+});
+
+describe("manifest versions", () => {
+  const MANIFEST = ".nubes/manifest.json";
+  const read = (fake: ReturnType<typeof createFakeGitHub>) =>
+    JSON.parse(fake.files("octo/files")[MANIFEST] as string);
+
+  /** Puts the manifest back in version 1, as nubes wrote it before: plain ids in clear. */
+  function asVersion1(fake: ReturnType<typeof createFakeGitHub>, c: Cipher) {
+    const files: Record<string, unknown> = {};
+    for (const [path, e] of Object.entries<Sealed>(read(fake).files))
+      files[path] = {
+        plainSha: c.openId(e.id as string, e.blobSha, path),
+        size: e.size,
+        blobSha: e.blobSha,
+      };
+    return fake.push("octo/files", {
+      [MANIFEST]: `${JSON.stringify({ version: 1, files }, null, 2)}\n`,
+    });
+  }
+
+  const open = (gh: GitHub, cipher: Cipher | null) => {
+    const p = new Pool(gh, null, { full: "octo/files", branch: "main", prefix: "" });
+    p.cipher = cipher;
+    return p;
+  };
+
+  async function version1() {
+    const t = setup();
+    const r = t.remote();
+    const cipher = await r.initEncryption(PASS);
+    await write(r, { "a.txt": "A", "b/c.txt": "C" });
+    const at = asVersion1(t.fake, cipher);
+    return { ...t, cipher, at };
+  }
+
+  test("a version 1 folder reads the same, and is rewritten by the next change, alone or not", async () => {
+    const { fake, gh, cipher, at } = await version1();
+    const p = open(gh, cipher);
+    const s = await p.state();
+    expect(s.files.get("a.txt")?.sha).toBe(gitBlobSha(bytes("A")));
+    expect(text(await p.get(gitBlobSha(bytes("C"))))).toBe("C");
+    expect(read(fake).version).toBe(1); // reading changes nothing
+
+    const before = fake.files("octo/files");
+    await p.ensureMeta(s);
+    const after = fake.files("octo/files");
+    expect(read(fake).version).toBe(2);
+    expect(after[MANIFEST]).not.toContain("plainSha");
+    expect(after[MANIFEST]).not.toContain(gitBlobSha(bytes("A")));
+    for (const [path, content] of Object.entries(before))
+      if (path !== MANIFEST) expect(after[path]).toBe(content);
+    const again = await p.state();
+    expect(again.hasMeta).toBe(true);
+    expect([...again.files]).toEqual([...s.files]);
+    const commits = fake.commitCount("octo/files");
+    await p.ensureMeta(again);
+    expect(fake.commitCount("octo/files")).toBe(commits);
+
+    // The version kept in the history still opens.
+    expect(await p.versionAt("a.txt", at)).toBe(gitBlobSha(bytes("A")));
+    // Another device.
+    const other = open(gh, null);
+    await other.unlock(await other.state(), PASS);
+    expect(text(await other.get((await other.state()).files.get("a.txt")?.sha as string))).toBe(
+      "A",
+    );
+  });
+
+  test("two devices rewriting it at the same time both end on the same folder", async () => {
+    const { fake, gh, cipher } = await version1();
+    const [p, q] = [open(gh, cipher), open(gh, cipher)];
+    const [s, u] = [await p.state(), await q.state()];
+    await p.ensureMeta(s);
+    await q.ensureMeta(u); // built on the old commit: refused by GitHub, not an error
+    expect(read(fake).version).toBe(2);
+    expect([...(await q.state()).files]).toEqual([...s.files]);
+  });
+
+  test("a locked device can delete in either version, and only keeps the version it found", async () => {
+    const { fake, gh, cipher } = await version1();
+    const drop = (path: string) =>
+      open(gh, null).apply((s) => (s.files.has(path) ? [{ path, sha: null }] : []), "rm");
+    await drop("a.txt");
+    expect(read(fake).version).toBe(1);
+    expect(Object.keys(read(fake).files)).toEqual(["b/c.txt"]);
+    const p = open(gh, cipher);
+    await p.ensureMeta(await p.state());
+    const kept = read(fake).files["b/c.txt"];
+    await p.apply(async (s) => {
+      await p.put(bytes("D"), gitBlobSha(bytes("D")), s);
+      return [{ path: "d.txt", sha: gitBlobSha(bytes("D")) }];
+    }, "add");
+    // An entry that does not change keeps its bytes.
+    expect(read(fake).files["b/c.txt"]).toEqual(kept);
+    await drop("d.txt");
+    expect(read(fake)).toEqual({ version: 2, files: { "b/c.txt": kept } });
+
+    // Without the key the content ids are not known: a move is refused, not written wrong.
+    const locked = open(gh, null);
+    await expect(
+      locked.apply((s) => [{ path: "x.txt", sha: s.files.get("b/c.txt")?.sha as string }], "mv"),
+    ).rejects.toBeInstanceOf(LockedError);
+  });
+
+  test("an entry given another name, another blob or a plain id is refused", async () => {
+    const { fake, gh, cipher } = await version1();
+    const p = open(gh, cipher);
+    await p.ensureMeta(await p.state());
+    const files = read(fake).files;
+    const [one, two] = [files["a.txt"], files["b/c.txt"]];
+    const target = "octo/files";
+    const good = (await gh.head(target, "main")) as string;
+    const stored = (blobs: Record<string, string>) =>
+      Object.entries(blobs).map(([path, sha]) => ({ path: `${path}.pqbox`, sha }));
+    for (const [entries, blobs] of [
+      // The id of another file.
+      [{ "a.txt": one, "b/c.txt": { ...two, id: one.id } }, {}],
+      // Two files that swapped names, stored blobs included.
+      [
+        { "a.txt": two, "b/c.txt": one },
+        { "a.txt": two.blobSha, "b/c.txt": one.blobSha },
+      ],
+      // An id in clear, as in version 1.
+      [{ "a.txt": { size: 1, blobSha: one.blobSha, plainSha: gitBlobSha(bytes("Z")) } }, {}],
+    ] as const) {
+      const json = bytes(JSON.stringify({ version: 2, files: entries }));
+      const tree = await gh.createTree(target, await gh.commitTree(target, good), [
+        ...stored(blobs),
+        { path: MANIFEST, sha: await gh.createBlob(target, json) },
+      ]);
+      const head = (await gh.head(target, "main")) as string;
+      await gh.updateRef(target, "main", await gh.createCommit(target, "tamper", tree, [head]));
+      await expect(open(gh, cipher).state()).rejects.toThrow("manifest.json was altered");
+    }
+  });
+
+  test("the frozen version 2 manifest still opens (test/fixtures/manifest-v2, as the CLI)", async () => {
+    const dir = join(import.meta.dir, "../../test/fixtures");
+    const c = await unlockKey(
+      new Uint8Array(readFileSync(join(dir, "encrypted-v1/key.json"))),
+      PASS,
+    );
+    const { files } = JSON.parse(readFileSync(join(dir, "manifest-v2/manifest.json"), "utf8"));
+    const opened = Object.entries<Sealed>(files).map(([p, e]) => [
+      p,
+      c.openId(e.id as string, e.blobSha, p),
+    ]);
+    expect(opened).toEqual([
+      ["a file.txt", "ce013625030ba8dba906f756967f9e9ca394464a"],
+      ["notes/été.md", `${"0".repeat(38)}ff`],
+    ]);
   });
 });
 
