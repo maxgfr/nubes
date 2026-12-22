@@ -8,6 +8,7 @@
  * HKDF-SHA-256, then XChaCha20-Poly1305. pqbox loads only for an encrypted
  * folder.
  */
+import type { Manifest, Sealed } from "./github/repo";
 
 /** What encrypts and decrypts a folder's files. */
 export interface Cipher {
@@ -192,4 +193,30 @@ export async function unlockKey(keyFile: Uint8Array, passphrase: string): Promis
     throw new Error("Wrong passphrase.");
   }
   return cipherOf(fromBase64(pair.secretKey), fromBase64(pair.publicKey));
+}
+
+/** `manifest.json` as read from the repository (here, not in repo.ts: a plain folder never loads it). */
+export function readManifest(data: Uint8Array): Manifest {
+  const m = JSON.parse(new TextDecoder().decode(data)) as Partial<Manifest>;
+  if (m.version !== 1 && m.version !== 2)
+    throw new Error(
+      `Unsupported .nubes/manifest.json (version ${m.version}): this folder was written by another version of nubes.`,
+    );
+  const files = m.files ?? {};
+  // Only a sealed id counts in version 2: a plain one there was not written by nubes.
+  if (m.version === 2) for (const e of Object.values(files)) delete e.plainSha;
+  return { version: m.version, files };
+}
+
+/** The text of `manifest.json`; `cipher` is only asked for when an id has to be sealed. */
+export function writeManifest({ version, files }: Manifest, cipher: () => Cipher): string {
+  const sorted: Record<string, Sealed> = {};
+  for (const p of Object.keys(files).sort()) {
+    const { plainSha = "", id, size, blobSha } = files[p] as Sealed;
+    sorted[p] =
+      version === 1
+        ? { plainSha, size, blobSha }
+        : { id: id ?? cipher().sealId(plainSha, blobSha, p), size, blobSha };
+  }
+  return `${JSON.stringify({ version, files: sorted }, null, 2)}\n`;
 }

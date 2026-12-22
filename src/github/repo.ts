@@ -174,16 +174,8 @@ export class Remote {
   async #manifest(sha: string): Promise<Manifest> {
     const hit = this.#manifests.get(sha);
     if (hit) return hit;
-    const m = JSON.parse(
-      new TextDecoder().decode(await this.gh.blob(this.target.full, sha)),
-    ) as Partial<Manifest>;
-    if (m.version !== 1 && m.version !== MANIFEST_VERSION)
-      throw new Error(
-        `Unsupported .nubes/manifest.json (version ${m.version}): this folder was written by another version of nubes.`,
-      );
-    const out: Manifest = { version: m.version, files: m.files ?? {} };
-    // Only a sealed id counts in version 2: a plain one there was not written by nubes.
-    if (m.version !== 1) for (const e of Object.values(out.files)) delete e.plainSha;
+    const { readManifest } = await import("../crypto");
+    const out = readManifest(await this.gh.blob(this.target.full, sha));
     this.#manifests.set(sha, out);
     return out;
   }
@@ -476,18 +468,9 @@ export class Remote {
         files[c.path] = { plainSha: c.sha, size: k.size, blobSha: k.blob };
         out.push({ path, sha: k.blob, ...(c.mode ? { mode: c.mode } : {}) });
       }
-      const version = this.cipher
-        ? MANIFEST_VERSION
-        : (state.manifest?.version ?? MANIFEST_VERSION);
-      const sorted: Record<string, Sealed> = {};
-      for (const p of Object.keys(files).sort()) {
-        const { plainSha = "", id, size, blobSha } = files[p] as Sealed;
-        sorted[p] =
-          version === 1
-            ? { plainSha, size, blobSha }
-            : { id: id ?? this.#cipher().sealId(plainSha, blobSha, p), size, blobSha };
-      }
-      const text = `${JSON.stringify({ version, files: sorted }, null, 2)}\n`;
+      const { writeManifest } = await import("../crypto");
+      const version = (!this.cipher && state.manifest?.version) || MANIFEST_VERSION;
+      const text = writeManifest({ version, files }, () => this.#cipher());
       out.push({
         path: this.full(MANIFEST_FILE),
         sha: await this.gh.createBlob(full, enc.encode(text)),
