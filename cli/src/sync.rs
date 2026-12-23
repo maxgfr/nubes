@@ -531,20 +531,25 @@ const DEBOUNCE_MAX: Duration = Duration::from_secs(20);
 /// Full rescan even without events, in case the platform dropped some.
 const RESCAN: Duration = Duration::from_secs(300);
 
-/// Whether the folder differs from the last synced base (a cheap scan: the
-/// hash cache skips unchanged files).
-fn local_changed(folder: &Folder, matcher: &Matcher) -> Result<bool> {
+/// The files here if they differ from the last synced base, else `None` (a
+/// cheap scan: the hash cache skips unchanged files).
+fn local_changed(
+    folder: &Folder,
+    matcher: &Matcher,
+) -> Result<Option<BTreeMap<String, LocalFile>>> {
     let state = folder.load_state()?;
     let local = scan(&folder.root, &state.files, matcher)?;
     let local_snap = local_snapshot(&local.files);
     let base = base_snapshot(&state);
-    Ok(local_snap.len() != base.len()
+    let changed = local_snap.len() != base.len()
         || !local_snap
             .iter()
-            .all(|(p, e)| base.get(p).is_some_and(|b| b.sha == e.sha)))
+            .all(|(p, e)| base.get(p).is_some_and(|b| b.sha == e.sha));
+    Ok(changed.then_some(local.files))
 }
 
-fn sync_once(folder: &Folder, pool: &mut Pool<'_>) {
+/// One sync, its result told; false if it failed.
+fn sync_once(folder: &Folder, pool: &mut Pool<'_>) -> bool {
     let opts = Options {
         direction: Direction::Both,
         dry_run: false,
@@ -558,8 +563,12 @@ fn sync_once(folder: &Folder, pool: &mut Pool<'_>) {
             for (repo, c) in &out.commits {
                 println!("committed {} in {repo}", &c[..7.min(c.len())]);
             }
+            true
         }
-        Err(e) => eprintln!("sync failed: {e:#}"),
+        Err(e) => {
+            eprintln!("sync failed: {e:#}");
+            false
+        }
     }
 }
 
@@ -610,9 +619,13 @@ pub fn watch(folder: &Folder, pool: &mut Pool<'_>, interval: Duration) -> Result
     let mut next_poll = Instant::now() + interval;
     let mut next_scan = Instant::now() + rescan;
     let mut pending = true; // the first round always syncs
+    let mut failed = false;
+    // What the last sync was given and could not send (refused, too large):
+    // the same files are no reason to sync again at once.
+    let mut tried = None;
     loop {
         if pending {
-            sync_once(folder, pool);
+            failed = !sync_once(folder, pool);
             // Edits made during the sync are caught by the check below
             // (the sync's own writes match the new base: no second sync).
             pending = false;
@@ -644,12 +657,16 @@ pub fn watch(folder: &Folder, pool: &mut Pool<'_>, interval: Duration) -> Result
         }
         if check_local {
             match local_changed(folder, &matcher) {
-                Ok(changed) => pending |= changed,
+                Ok(changed) => {
+                    pending |= changed.is_some() && changed != tried;
+                    tried = changed;
+                }
                 Err(e) => eprintln!("scan failed: {e:#}"),
             }
         }
         if now >= next_poll {
             next_poll = now + interval;
+            pending |= failed;
             polls += 1;
             if polls.is_multiple_of(DISCOVER_EVERY) {
                 match pool.discover() {

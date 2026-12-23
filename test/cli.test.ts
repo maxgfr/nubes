@@ -766,6 +766,65 @@ describe.skipIf(!has)("nubes CLI", () => {
     }
   });
 
+  describe("watch does not ask GitHub again and again", () => {
+    /** Runs watch for `ms`: how many times it tried to sync, then `after`, if it still runs. */
+    async function watched(a: string, interval: number, ms: number, after = async () => {}) {
+      const start = fake.log.length;
+      const p = Bun.spawn([BIN, "watch", "--interval", String(interval)], {
+        stdout: "ignore",
+        stderr: "ignore",
+        cwd: a,
+        env: env(a),
+      });
+      try {
+        await Bun.sleep(ms);
+        // Every sync, and nothing else here, reads the repository's tree.
+        const syncs = fake.log
+          .slice(start)
+          .filter((l) => l.startsWith(`GET /repos/${repo}/git/trees/`)).length;
+        await after();
+        return syncs;
+      } finally {
+        p.kill();
+        await p.exited;
+      }
+    }
+
+    test("while a change here is refused, and sends it once it is accepted", async () => {
+      const a = folder();
+      write(a, "first.txt", "1");
+      await nubes(a, ["init", repo]);
+      await nubes(a, ["sync"]);
+      write(a, "second.txt", "2");
+      fake.readOnly.add("test-token");
+      try {
+        const syncs = await watched(a, 2, 5_000, async () => {
+          fake.readOnly.delete("test-token");
+          const end = Date.now() + 10_000;
+          while (fake.files(repo)["second.txt"] !== "2") {
+            if (Date.now() > end) throw new Error("never sent");
+            await Bun.sleep(100);
+          }
+        });
+        expect(syncs).toBeGreaterThan(0);
+        expect(syncs).toBeLessThan(5);
+      } finally {
+        fake.readOnly.delete("test-token");
+      }
+    });
+
+    test("for a file too large for GitHub", async () => {
+      const a = folder();
+      write(a, "big.bin", "");
+      truncateSync(join(a, "big.bin"), 100 * 1024 * 1024 + 1);
+      write(a, "small.txt", "fits");
+      await nubes(a, ["init", repo]);
+      const syncs = await watched(a, 60, 12_000);
+      expect(fake.files(repo)["small.txt"]).toBe("fits");
+      expect(syncs).toBeLessThan(4);
+    });
+  });
+
   test("service install --print writes a launchd agent or a systemd unit running watch", async () => {
     const a = folder();
     await nubes(a, ["init", repo]);
