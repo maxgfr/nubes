@@ -117,10 +117,17 @@ export async function pendingFiles(l: Link): Promise<PendingFile[]> {
   }));
 }
 
+const sameBytes = (a: ArrayBuffer, b: ArrayBuffer): boolean => {
+  if (a.byteLength !== b.byteLength) return false;
+  const [x, y] = [new Uint8Array(a), new Uint8Array(b)];
+  return x.every((v, i) => v === y[i]);
+};
+
 /**
- * Queues files (a later file for the same path replaces the earlier one);
- * returns the queue length. Throws, keeping the queue as it was, when the
- * device cannot read or write it.
+ * Queues files; returns the queue length. A later file for the same path does
+ * not replace the earlier one: both are sent, in order, and end up as two
+ * versions of it, as they would online. Throws, keeping the queue as it was,
+ * when the device cannot read or write it.
  */
 export async function addPending(l: Link, files: { path: string; file: Blob }[]): Promise<number> {
   const added: StoredPending[] = [];
@@ -135,11 +142,28 @@ export async function addPending(l: Link, files: { path: string; file: Blob }[])
   // Read and written in one transaction: a failed read writes nothing, and
   // a concurrent `dropPending` cannot write back a queue without these files.
   const next = await idbUpdate<StoredPending[]>(pendingKey(l), (now) => {
-    const byPath = new Map((now ?? []).map((p) => [p.path, p]));
-    for (const p of added) byPath.set(p.path, p);
-    return [...byPath.values()];
+    const queue = [...(now ?? [])];
+    for (const p of added) {
+      const last = queue.findLast((q) => q.path === p.path);
+      if (!last || !sameBytes(last.data, p.data)) queue.push(p);
+    }
+    return queue;
   });
   return next.length;
+}
+
+/** The queue as successive uploads: in each, a path is there once, and its versions stay in order. */
+export function inRounds<T extends { path: string }>(queue: readonly T[]): T[][] {
+  const rounds: T[][] = [];
+  const seen = new Map<string, number>();
+  for (const f of queue) {
+    const n = seen.get(f.path) ?? 0;
+    seen.set(f.path, n + 1);
+    const round = rounds[n];
+    if (round) round.push(f);
+    else rounds.push([f]);
+  }
+  return rounds;
 }
 
 /**

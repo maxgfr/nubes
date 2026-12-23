@@ -30,6 +30,7 @@ import {
   dropPending,
   eraseUnsent,
   forgetOffline,
+  inRounds,
   isPinned,
   linkKey,
   loadDrafts,
@@ -975,14 +976,24 @@ export async function flushPending(): Promise<void> {
     if (list.length === 0) return;
     // The new rows of this upload replace the waiting ones.
     uploads.value = uploads.value.filter((u) => u.status !== "pending");
-    const finished = await uploadNow(list, "", true);
-    const sent = new Set(list.filter((_, i) => finished[i]).map((p) => p.id));
-    if (sent.size > 0) {
+    const stuck = new Set<string>();
+    for (const round of inRounds(list)) {
+      // Sent before an earlier version of the same file, it would end up under it.
+      const files = round.filter((p) => !stuck.has(p.path));
+      if (files.length === 0 || !online.value || link.value !== l) break;
+      const finished = await uploadNow(files, "", true);
+      const sent = new Set<string>();
+      for (const [i, p] of files.entries()) {
+        if (finished[i]) sent.add(p.id);
+        else stuck.add(p.path);
+      }
+      if (sent.size === 0) continue;
       try {
         const left = await dropPending(l, sent);
         if (link.value === l) pendingCount.value = left;
       } catch {
-        // Still queued: sent again next time, and found unchanged.
+        // Still queued: sent again next time. The next versions wait too, or it would replace them.
+        for (const p of files) stuck.add(p.path);
       }
     }
   } finally {

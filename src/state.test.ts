@@ -343,6 +343,50 @@ const picked = (path: string, text: string) => ({ path, file: new File([text], p
 const refusal = (status: number, message: string) =>
   new Response(JSON.stringify({ message }), { status });
 
+describe("two files of the same name added offline", () => {
+  const history = async () => {
+    const r = state.remote.value;
+    const out: string[] = [];
+    for (const c of (await r?.history("report.txt")) ?? [])
+      out.push(
+        await (await state.fetchBlob((await r?.versionAt("report.txt", c.sha)) ?? "")).text(),
+      );
+    return out;
+  };
+
+  test("are both sent: the first is a version of the second", async () => {
+    await queue({ "report.txt": "first" });
+    await queue({ "report.txt": "second", "other.txt": "O" });
+    expect(await queued()).toEqual(["other.txt", "report.txt", "report.txt"]);
+    await state.flushPending();
+    expect(fake.files("octo/files")["report.txt"]).toBe("second");
+    expect(await history()).toEqual(["second", "first"]);
+    expect(await queued()).toEqual([]);
+    expect(state.pendingCount.value).toBe(0);
+  });
+
+  test("the same content is only queued once", async () => {
+    await queue({ "report.txt": "same" });
+    await queue({ "report.txt": "same" });
+    expect(await queued()).toEqual(["report.txt"]);
+  });
+
+  test("the second waits when the first could not be sent", async () => {
+    await queue({ "report.txt": "first" });
+    await queue({ "report.txt": "second" });
+    let refusals = 1;
+    intercept = (req) =>
+      req.method === "POST" && route(req).endsWith("/git/commits") && refusals-- > 0
+        ? refusal(500, "Oops")
+        : null;
+    await state.flushPending();
+    expect(fake.files("octo/files")["report.txt"]).toBeUndefined();
+    expect(await queued()).toEqual(["report.txt", "report.txt"]);
+    await state.flushPending();
+    expect(await history()).toEqual(["second", "first"]);
+  });
+});
+
 describe("uploads", () => {
   test("a file named like a folder is refused alone, and the folder stays", async () => {
     fake.push("octo/files", { "docs/a.txt": "A" });
