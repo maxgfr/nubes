@@ -38,6 +38,14 @@ jobs:
       - run: bun run test
       - run: bun run build
       - run: bun run check-size
+      # What pages.yml publishes once every job here has passed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: site
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
 
   rust:
     name: Rust (fmt, clippy, tests)
