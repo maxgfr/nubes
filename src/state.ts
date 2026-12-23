@@ -847,8 +847,9 @@ function uploadNow(
     if (!s.head || !s.hasMeta) {
       await r.ensureMeta(s);
       s = await r.state();
-    } else if (!s.encrypted && (await r.head()) !== s.head) {
-      // The state may be an old one, kept on this device: the folder can have been encrypted since.
+    } else if ((await r.head()) !== s.head) {
+      // The state may be an old one, kept on this device: another device can have changed these
+      // files since, or encrypted the folder.
       s = await r.state();
     }
     const ignore = new Ignore(await ignoreText(s));

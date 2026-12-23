@@ -465,6 +465,47 @@ describe("uploads", () => {
   });
 });
 
+describe("an encrypted folder shown as it was before another device changed it", () => {
+  const PASS = "correct horse battery staple";
+
+  /** `a.txt` sent from here, then another device sends `path`: the page still shows the folder before. */
+  async function sentElsewhere(path: string, text: string) {
+    const link = { repo: "octo/enc", branch: "main", prefix: "" };
+    fake.addRepo(link.repo);
+    await state.createEncrypted(link, PASS);
+    await state.upload([picked("a.txt", "A")], "");
+    const { Pool } = await import("./github/pool");
+    const { gitBlobSha } = await import("./engine");
+    const gh = state.session.value?.gh as InstanceType<typeof GitHub>;
+    const other = new Pool(gh, null, { full: link.repo, branch: "main", prefix: "" });
+    await other.unlock(await other.state(), PASS);
+    const now = await other.state();
+    const data = new TextEncoder().encode(text);
+    const sha = gitBlobSha(data);
+    await other.put(data, sha, now, path);
+    await other.commit([{ path, sha, mode: "100644" }], "other", now);
+  }
+  const shown = async () => {
+    await state.refresh(true);
+    return [...(state.remoteState.value?.files ?? [])].map(([path, f]) => [path, f.sha]);
+  };
+
+  test("a file sent again is the current version, not called unchanged", async () => {
+    const { gitBlobSha } = await import("./engine");
+    await sentElsewhere("a.txt", "B");
+    await state.upload([picked("a.txt", "A")], "");
+    expect(rows().at(-1)).toEqual(["a.txt", "done"]);
+    expect(await shown()).toEqual([["a.txt", gitBlobSha(new TextEncoder().encode("A"))]]);
+  });
+
+  test("a file is refused where there is a folder now", async () => {
+    await sentElsewhere("docs/x.txt", "X");
+    await state.upload([picked("docs", "D")], "");
+    expect(rows().at(-1)).toEqual(["docs", "error"]);
+    expect((await shown()).map(([path]) => path)).toEqual(["a.txt", "docs/x.txt"]);
+  });
+});
+
 describe("moving", () => {
   test("two files of the same name never end up as one", async () => {
     fake.push("octo/files", { "a/x.txt": "from a", "b/x.txt": "from b" });
