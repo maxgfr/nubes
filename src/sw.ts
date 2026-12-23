@@ -32,8 +32,9 @@ interface FetchEvent extends ExtendableEvent {
 const sw = self as unknown as SwScope;
 const CACHE = `nubes-${__SW_VERSION__}`;
 const PRECACHE = __PRECACHE__;
-/** Brings over the data of the old address: a page of its own, always from the network. */
-const MOVE = new URL("./move.html", sw.location.href).pathname;
+/** Pages and files outside the app (moving old data, what search engines read): always from the network. */
+const APART = /^(?:move\.html|robots\.txt|sitemap\.xml|og\.png|about(?:\/.*)?)$/;
+const BASE = new URL("./", sw.location.href).pathname;
 
 sw.addEventListener("install", (e) => {
   // Past the HTTP cache: a shell cached minutes earlier names scripts the new deploy removed.
@@ -61,7 +62,7 @@ sw.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== sw.location.origin) return;
-  if (url.pathname === MOVE) return;
+  if (url.pathname.startsWith(BASE) && APART.test(url.pathname.slice(BASE.length))) return;
   e.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);

@@ -290,6 +290,9 @@ export function Settings(props: { onClose: () => void }) {
             pull/push it.
           </li>
         </ul>
+        <p class="fine">
+          <a href="./about/">What nubes does, and its limits</a>
+        </p>
       </div>
     </Modal>
   );

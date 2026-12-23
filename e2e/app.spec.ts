@@ -112,6 +112,10 @@ test("the page that brings data from the old address is not the service worker's
   });
   expect(kept).toContain("/index.html");
   expect(kept).not.toContain("/move.html");
+  // Nor are the pages that explain nubes.
+  await page.goto("/about/");
+  await expect(page).toHaveTitle("How nubes keeps your files in GitHub repositories");
+  expect(kept.filter((path) => path.startsWith("/about"))).toEqual([]);
 });
 
 test("the repository list can be searched, and the token changed", async ({ page, gh }) => {

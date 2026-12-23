@@ -3,11 +3,55 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>nubes — your files in your GitHub repository</title>
+    <title>nubes: private file storage in your own GitHub repositories</title>
+    <meta name="description" content="Keep your files in private GitHub repositories you own. Add them from a phone, a tablet or a computer, sync a folder from the terminal, and get old versions back." />
+    <link rel="canonical" href="https://nubes.maxgfr.fr/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="nubes" />
+    <meta property="og:title" content="nubes: private file storage in your own GitHub repositories" />
+    <meta property="og:description" content="Keep your files in private GitHub repositories you own. Add them from a phone, a tablet or a computer, sync a folder from the terminal, and get old versions back." />
+    <meta property="og:url" content="https://nubes.maxgfr.fr/" />
+    <meta property="og:image" content="https://nubes.maxgfr.fr/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:locale" content="en_US" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "nubes",
+        "url": "https://nubes.maxgfr.fr/",
+        "description": "Keep your files in private GitHub repositories you own. Add them from a phone, a tablet or a computer, sync a folder from the terminal, and get old versions back.",
+        "image": "https://nubes.maxgfr.fr/og.png",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Any",
+        "inLanguage": ["en"],
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "EUR"
+        },
+        "sameAs": "https://github.com/maxgfr/nubes",
+        "author": {
+          "@type": "Person",
+          "name": "Maxime Golfier",
+          "url": "https://maxgfr.fr/"
+        }
+      }
+    </script>
     <link rel="stylesheet" href="./src/ui/styles/app.css" />
     <script type="module" src="./src/main.tsx"></script>
   </head>
   <body>
     <div id="app"></div>
+    <noscript>
+      <h1>nubes: your files, in private repositories you own</h1>
+      <p>
+        nubes keeps files in private GitHub repositories of your account. This page needs JavaScript
+        to talk to GitHub. <a href="./about/">What nubes does, and its limits</a>.
+      </p>
+    </noscript>
   </body>
 </html>

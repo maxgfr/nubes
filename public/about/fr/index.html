@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Stocker ses fichiers dans ses propres dépôts GitHub : nubes</title>
+<meta name="description" content="Comment nubes range vos fichiers dans des dépôts GitHub privés, comment marche la synchronisation, ce que cache le chiffrement, et les limites de taille à connaître.">
+<link rel="canonical" href="https://nubes.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="en" href="https://nubes.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://nubes.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://nubes.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="nubes">
+<meta property="og:title" content="Stocker ses fichiers dans ses propres dépôts GitHub : nubes">
+<meta property="og:description" content="Comment nubes range vos fichiers dans des dépôts GitHub privés, comment marche la synchronisation, ce que cache le chiffrement, et les limites de taille à connaître.">
+<meta property="og:url" content="https://nubes.maxgfr.fr/about/fr/">
+<meta property="og:image" content="https://nubes.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="fr_FR">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"nubes","url":"https://nubes.maxgfr.fr/","description":"Comment nubes range vos fichiers dans des dépôts GitHub privés, comment marche la synchronisation, ce que cache le chiffrement, et les limites de taille à connaître.","image":"https://nubes.maxgfr.fr/og.png","applicationCategory":"UtilitiesApplication","operatingSystem":"Any","inLanguage":["en"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/nubes","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../../icons/icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#2a71d6;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#2a71d6 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../../icons/icon.svg" alt="" width="40" height="40"><a class="name" href="../../">nubes</a><a class="lang" hreflang="en" lang="en" href="../">In English</a></header>
+<main>
+<h1>Un dossier de fichiers dans votre compte GitHub</h1>
+<p>nubes est une application web et un outil en ligne de commande qui utilisent des dépôts GitHub privés comme espace de stockage. Vous déposez des fichiers depuis un navigateur, ou vous gardez un dossier de votre ordinateur synchronisé, et vous retrouvez le tout sur vos autres appareils.</p>
+<p>Il n’y a pas de serveur nubes. La page et l’outil parlent directement à GitHub, avec un jeton d’accès que vous créez et que vous pouvez révoquer. Vos fichiers sont des fichiers ordinaires dans des dépôts ordinaires : on peut les lire sur github.com ou les cloner avec git, et ils y restent si vous arrêtez d’utiliser nubes.</p>
+<p><a class="open" href="../../">Ouvrir nubes</a></p>
+<h2>Pour commencer</h2>
+<p>Il faut un compte GitHub. La première page explique quel jeton créer et quelles permissions lui donner. Collez-le, donnez un nom à votre dossier, et nubes crée un dépôt privé. Quand celui-ci atteint 5 Go, il en crée un autre et continue de vous montrer un seul dossier.</p>
+<p>Vous pouvez aussi choisir un dépôt que vous avez déjà. Le jeton peut alors être limité à ce dépôt.</p>
+<h2>Sur chaque appareil</h2>
+<ul>
+<li>Dans un navigateur récent, y compris sur iPad et iPhone : ajouter des fichiers ou des dossiers entiers, les prévisualiser, modifier du texte et des notes Markdown, déplacer, supprimer, télécharger en zip.</li>
+<li>Sur Mac ou Linux : l’outil en ligne de commande synchronise un dossier à la demande, ou en arrière-plan dès l’ouverture de session.</li>
+<li>Dans Chrome ou Edge sur ordinateur : la page peut aussi synchroniser un dossier local tant que son onglet est ouvert. Safari ne le permet pas.</li>
+</ul>
+<h2>Anciennes versions et conflits</h2>
+<p>Chaque modification est un commit : l’historique garde donc toutes les versions d’un fichier, et ce que vous avez supprimé. Si le même fichier a été modifié sur deux appareils, les deux versions sont conservées. La vôtre reçoit dans son nom le mot « conflict », l’appareil et la date.</p>
+<p>Les fichiers ajoutés hors ligne attendent sur l’appareil et partent au retour du réseau. Un dossier marqué « Keep offline » s’ouvre sans réseau.</p>
+<h2>Qui peut lire les fichiers</h2>
+<p>Dans un dossier normal, GitHub le peut, comme toute personne à qui vous donnez accès au dépôt. À la création d’un dossier, vous pouvez choisir de le chiffrer. GitHub voit alors les noms, les tailles et les dates, mais pas le contenu. La phrase secrète ne peut pas être réinitialisée, et un dossier existant ne peut pas être converti.</p>
+<p>Le chiffrement combine un échange de clés conçu pour résister aux ordinateurs quantiques et un échange classique. Le code qui s’en charge n’a pas été audité par un tiers.</p>
+<h2>Limites</h2>
+<ul>
+<li>100 Mo par fichier : c’est la limite de GitHub. Les fichiers plus gros sont ignorés et signalés. nubes ne convient pas aux vidéos.</li>
+<li>GitHub conseille de garder un dépôt sous 1 Go, et insiste pour rester sous 5 Go. Les anciennes versions et les fichiers supprimés comptent.</li>
+<li>Pour créer des dépôts, le jeton doit avoir accès à tous les vôtres. Protégez-le comme un mot de passe.</li>
+<li>L’outil en ligne de commande n’existe pas pour Windows, et l’interface est uniquement en anglais.</li>
+</ul>
+<h2>Questions</h2>
+<h3>Faut-il connaître git ?</h3>
+<p>Non. Vous voyez des fichiers et des dossiers. nubes se charge des commits.</p>
+<h3>Où est gardé mon jeton ?</h3>
+<p>Dans votre navigateur, et il n’est envoyé qu’à GitHub. Si vous ne choisissez pas de rester connecté, il disparaît à la fermeture de l’onglet. Révoquez-le sur GitHub si vous perdez un appareil.</p>
+<h3>Et si nubes disparaissait ?</h3>
+<p>Vos dépôts resteraient à vous. Les fichiers non chiffrés se lisent avec git ou sur github.com. Le format des dossiers chiffrés est publié avec le projet.</p>
+<h3>Peut-on partager un fichier ?</h3>
+<p>nubes ne crée pas de lien de partage. Vous pouvez ajouter une personne au dépôt sur GitHub ; elle voit alors tout ce qu’il contient.</p>
+<h3>Est-ce gratuit ?</h3>
+<p>Oui, nubes est un logiciel libre, sous licence MIT. Les règles et les limites de GitHub s’appliquent à votre compte.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/nubes">Code source sur GitHub</a>. Fait par <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Autres apps : <a href="https://sealoffice.maxgfr.fr/">sealoffice</a>, <a href="https://sealbin.maxgfr.fr/">sealbin</a>, <a href="https://hush.maxgfr.fr/">hush</a>.</p>
+</footer>
+</body>
+</html>

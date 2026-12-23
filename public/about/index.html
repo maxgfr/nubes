@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>How nubes keeps your files in GitHub repositories</title>
+<meta name="description" content="How nubes stores files in private GitHub repositories, how sync and conflicts work, what encryption hides, what the token can do, and the size limits to know.">
+<link rel="canonical" href="https://nubes.maxgfr.fr/about/">
+<link rel="alternate" hreflang="en" href="https://nubes.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://nubes.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://nubes.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="nubes">
+<meta property="og:title" content="How nubes keeps your files in GitHub repositories">
+<meta property="og:description" content="How nubes stores files in private GitHub repositories, how sync and conflicts work, what encryption hides, what the token can do, and the size limits to know.">
+<meta property="og:url" content="https://nubes.maxgfr.fr/about/">
+<meta property="og:image" content="https://nubes.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"nubes","url":"https://nubes.maxgfr.fr/","description":"How nubes stores files in private GitHub repositories, how sync and conflicts work, what encryption hides, what the token can do, and the size limits to know.","image":"https://nubes.maxgfr.fr/og.png","applicationCategory":"UtilitiesApplication","operatingSystem":"Any","inLanguage":["en"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/nubes","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../icons/icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#2a71d6;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#2a71d6 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../icons/icon.svg" alt="" width="40" height="40"><a class="name" href="../">nubes</a><a class="lang" hreflang="fr" lang="fr" href="fr/">En français</a></header>
+<main>
+<h1>A file folder that lives in your GitHub account</h1>
+<p>nubes is a web app and a command-line tool that use private GitHub repositories as storage. You drop files in from a browser, or keep a folder of your computer in sync, and find the same files on your other devices.</p>
+<p>There is no nubes server. The page and the command-line tool talk to GitHub directly, with an access token that you create and can revoke. Your files are ordinary files in ordinary repositories: you can read them on github.com or clone them with git, and they stay there if you stop using nubes.</p>
+<p><a class="open" href="../">Open nubes</a></p>
+<h2>Getting started</h2>
+<p>You need a GitHub account. The first page explains which token to create and which permissions it needs. Paste it, give your folder a name, and nubes creates a private repository for it. When that one reaches 5 GB, it creates another and still shows you a single folder.</p>
+<p>You can also pick one repository you already have. The token can then be limited to that repository.</p>
+<h2>On each device</h2>
+<ul>
+<li>In any recent browser, iPad and iPhone included: add files or whole folders, preview them, edit text and Markdown notes, move, delete, download as a zip.</li>
+<li>On a Mac or Linux: the command-line tool syncs a folder on demand, or in the background from every login.</li>
+<li>In Chrome or Edge on a computer: the page can also sync a local folder while its tab is open. Safari does not allow this.</li>
+</ul>
+<h2>Old versions and conflicts</h2>
+<p>Every change is a commit, so the history keeps each version of a file and what you deleted. If the same file was edited on two devices, both versions are kept: yours gets the word conflict, the device and the date in its name.</p>
+<p>Files added offline wait on the device and leave when the network is back. A folder marked “Keep offline” opens without a network.</p>
+<h2>Who can read the files</h2>
+<p>In a plain folder, GitHub can, like anyone you give access to the repository. When you create a folder you can choose to encrypt it. GitHub then sees names, sizes and dates, but not the contents. The passphrase cannot be reset, and an existing plain folder cannot be converted.</p>
+<p>The encryption combines a key exchange designed to resist quantum computers with a classical one. The code that does it has had no independent audit.</p>
+<h2>Limits</h2>
+<ul>
+<li>100 MB per file, which is GitHub’s own limit. Larger files are skipped and reported. nubes is a poor place for videos.</li>
+<li>GitHub advises keeping a repository under 1 GB, and strongly under 5 GB. Old versions and deleted files count.</li>
+<li>To create repositories, the token must have access to all of yours. Treat it like a password.</li>
+<li>There is no Windows version of the command-line tool, and the interface is in English only.</li>
+</ul>
+<h2>Questions</h2>
+<h3>Do I need to know git?</h3>
+<p>No. You see files and folders. nubes makes the commits.</p>
+<h3>Where is my token kept?</h3>
+<p>In your browser, and it is only sent to GitHub. If you do not choose to stay signed in, it goes when you close the tab. Revoke it on GitHub if you lose a device.</p>
+<h3>What if nubes disappeared?</h3>
+<p>Your repositories would still be yours. Plain files can be read with git or on github.com. The format of encrypted folders is published in the project.</p>
+<h3>Can I share a file with somebody?</h3>
+<p>nubes has no sharing links. You can add a person to the repository on GitHub, and that person then sees everything in it.</p>
+<h3>Is it free?</h3>
+<p>Yes, nubes is open source under the MIT licence. GitHub’s own rules and limits apply to your account.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/nubes">Source code on GitHub</a>. Made by <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Other apps: <a href="https://sealoffice.maxgfr.fr/">sealoffice</a>, <a href="https://sealbin.maxgfr.fr/">sealbin</a>, <a href="https://hush.maxgfr.fr/">hush</a>.</p>
+</footer>
+</body>
+</html>

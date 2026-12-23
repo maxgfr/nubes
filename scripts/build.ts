@@ -38,7 +38,6 @@ function headInject(): string {
     `<meta name="color-scheme" content="light dark" />`,
     `<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />`,
     `<meta name="theme-color" content="#15171b" media="(prefers-color-scheme: dark)" />`,
-    `<meta name="description" content="Your files in a GitHub repository you own. Drag and drop from any device, sync a folder from the terminal. No server, no account beyond GitHub." />`,
     `<meta name="apple-mobile-web-app-capable" content="yes" />`,
     `<meta name="mobile-web-app-capable" content="yes" />`,
     `<meta name="apple-mobile-web-app-title" content="nubes" />`,
@@ -80,8 +79,18 @@ function assertOk(result: Awaited<ReturnType<typeof Bun.build>>, what: string): 
   }
 }
 
+/** The page's own address, the only external URL allowed in it. */
+const CANONICAL = `<link rel="canonical" href="https://nubes.maxgfr.fr/" />`;
+
+/** Pages and files for visitors and search engines: the service worker neither keeps nor answers them. */
+const APART = /^(?:move\.html|robots\.txt|sitemap\.xml|og\.png|about\/.+)$/;
+
 /** Throws if the HTML has an inline script, inline handler, inline style or external URL. */
-export function auditHtml(html: string): void {
+export function auditHtml(source: string): void {
+  // Structured data is never executed, and the canonical address is never fetched.
+  const html = source
+    .replace(/<script type="application\/ld\+json">[^<]*<\/script>/, "")
+    .replace(CANONICAL, "");
   for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
     const attrs = m[1] ?? "";
     const body = (m[2] ?? "").trim();
@@ -144,8 +153,8 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   await writeFile(page, html);
 
   // 5. Service worker, versioned by the content hash of everything it caches.
-  // move.html stands apart: the worker neither keeps nor answers it.
-  const files = (await listFiles(outdir)).filter((f) => f !== "sw.js" && f !== "move.html");
+  const all = (await listFiles(outdir)).filter((f) => f !== "sw.js");
+  const files = all.filter((f) => !APART.test(f));
   const hash = createHash("sha256");
   for (const f of files) {
     hash.update(f);
@@ -166,7 +175,7 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   });
   assertOk(sw, "service worker build");
 
-  return { outdir, version, files: [...files, "move.html", "sw.js"] };
+  return { outdir, version, files: [...all, "sw.js"] };
 }
 
 if (import.meta.main) {
