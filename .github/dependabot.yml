@@ -31,6 +31,10 @@ updates:
           - "*"
         exclude-patterns:
           - pqbox
+    ignore:
+      # TLS stays on ring, see the note next to ureq in cli/Cargo.toml.
+      - dependency-name: ureq
+        versions: [">=3.6.0"]
 
   - package-ecosystem: bun
     directory: /
