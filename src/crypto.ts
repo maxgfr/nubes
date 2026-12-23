@@ -8,6 +8,7 @@
  * HKDF-SHA-256, then XChaCha20-Poly1305. pqbox loads only for an encrypted
  * folder.
  */
+import { gitBlobSha, loadEngine } from "./engine";
 import type { Manifest, Sealed } from "./github/repo";
 
 /** What encrypts and decrypts a folder's files. */
@@ -196,6 +197,67 @@ export async function unlockKey(keyFile: Uint8Array, passphrase: string): Promis
     throw new Error("Wrong passphrase.");
   }
   return cipherOf(fromBase64(pair.secretKey), fromBase64(pair.publicKey));
+}
+
+/** What tells whose folder this is, to check a key against it. */
+export interface Contents {
+  manifest: Manifest;
+  /** Whether the file `path` of the manifest is in the tree, as it records it. */
+  stored(path: string, e: Sealed): boolean;
+  blob(sha: string): Promise<Uint8Array>;
+}
+
+/** How many stored files are tried, smallest first, to prove a key (one may be damaged). */
+const KEY_TRIES = 3;
+
+/**
+ * Whether `c` opens what the folder holds, true if it is empty: one of the
+ * sealed ids of the manifest, or in version 1 one of the stored files.
+ * Mirrors `Remote::opens` in the CLI.
+ */
+export async function opens(c: Cipher, folder: Contents): Promise<boolean> {
+  const files = Object.entries(folder.manifest.files);
+  if (folder.manifest.version !== 1)
+    return (
+      files.length === 0 ||
+      files.some(([path, e]) => {
+        try {
+          return !!c.openId(e.id ?? "", e.blobSha, path);
+        } catch {
+          return false;
+        }
+      })
+    );
+  await loadEngine();
+  const here = files.filter(([path, e]) => folder.stored(path, e)).map(([, e]) => e);
+  for (const e of here.sort((a, b) => a.size - b.size).slice(0, KEY_TRIES)) {
+    const plain = await c.decrypt(await folder.blob(e.blobSha)).catch(() => null);
+    if (plain && gitBlobSha(plain) === e.plainSha) return true;
+  }
+  return here.length === 0;
+}
+
+/**
+ * Whether `c`, a key this device kept, is the key of this folder: another one
+ * may have been made since in its place. Version 2 proves it: only that key
+ * opens its ids. Version 1, or a folder without files, does not: the public
+ * key written with the key file (in the folder's meta.json, `meta`) must be
+ * `c`'s, and a stored file must open. Mirrors `Remote::is_key` in the CLI.
+ */
+export async function isKeyOf(c: Cipher, folder: Contents, meta: string | null): Promise<boolean> {
+  const { version, files } = folder.manifest;
+  const sealed = version !== 1 && Object.keys(files).length > 0;
+  if (sealed && (await opens(c, folder))) return true;
+  if (!meta) return false;
+  let publicKey: unknown;
+  const text = new TextDecoder().decode(await folder.blob(meta));
+  try {
+    publicKey = JSON.parse(text)?.publicKey;
+  } catch {
+    return false;
+  }
+  // `sealed`: the right key, for ids that were altered (`openId` says so).
+  return publicKey === c.publicKey && (sealed || opens(c, folder));
 }
 
 /** `manifest.json` as read from the repository (here, not in repo.ts: a plain folder never loads it). */

@@ -78,23 +78,16 @@ impl<'a> Pool<'a> {
     /// The folder's remote side, with the members `state` knows of; call
     /// [`Pool::discover`] to find members other devices created since.
     pub fn open(gh: &'a GitHub, config: &Config, state: &State) -> Self {
-        let (account, prefix) = config.key_id();
-        let key = crate::creds::load_key(&account, &prefix).ok().flatten();
-        let encrypted = config.encrypted || key.is_some();
-        // With the key from the start, a sealed manifest is readable at once.
-        let with_key = |r: Remote<'a>| {
-            if let Some(Ok(c)) = key.as_deref().map(Cipher::parse) {
-                r.set_cipher(c);
-            }
-            r
+        let kept = |(account, prefix): (String, String)| {
+            matches!(crate::creds::load_key(&account, &prefix), Ok(Some(_)))
         };
+        // Under the old name the key may be another branch's: it only counts
+        // for a folder linked before nubes recorded whether it is encrypted.
+        let encrypted = config.encrypted == Some(true)
+            || kept(config.key_id())
+            || (config.encrypted.is_none() && config.old_key_id().is_some_and(kept));
         let Some(p) = &config.pool else {
-            let r = with_key(Remote::new(
-                gh,
-                &config.repo,
-                &config.branch,
-                &config.prefix,
-            ));
+            let r = Remote::new(gh, &config.repo, &config.branch, &config.prefix);
             return Self {
                 gh,
                 auto: None,
@@ -111,7 +104,7 @@ impl<'a> Pool<'a> {
                 break; // a hand-edited state: discover again
             }
             pool.verified.borrow_mut().insert(r.full.clone());
-            pool.members.push(with_key(r));
+            pool.members.push(r);
         }
         pool
     }
@@ -271,27 +264,32 @@ impl<'a> Pool<'a> {
     /// Unlocks an encrypted pool (one passphrase for every member): the
     /// first encrypted member and its key, or None for a plain pool.
     pub fn unlock(&self, ps: &PoolState) -> Result<Option<(usize, String)>> {
-        let Some(first) = ps.members.iter().position(|s| s.encrypted) else {
+        let encrypted = |i: &usize| ps.members[*i].encrypted;
+        // Rather one whose key was found: all hold the same key file (`check_encrypted`).
+        let Some(first) = (0..ps.members.len())
+            .filter(encrypted)
+            .find(|i| self.members[*i].cipher_secret().is_some())
+            .or_else(|| (0..ps.members.len()).find(encrypted))
+        else {
             return Ok(None);
         };
         let m = &self.members[first];
         m.unlock(&ps.members[first])?;
         let secret = m.cipher_secret().context("the pool is locked")?;
         for (i, (m, s)) in self.members.iter().zip(&ps.members).enumerate() {
-            if i != first && s.encrypted {
-                m.set_cipher(Cipher::parse(&secret)?);
+            if i != first && s.encrypted && m.cipher_secret().is_none() {
+                m.use_key(Cipher::parse(&secret)?, s)?;
             }
         }
         Ok(Some((first, secret)))
     }
 
-    /// Forgets the pool's key on this device.
-    pub fn forget_key(&self) -> Result<bool> {
-        let mut had = false;
-        for m in &self.members {
-            had |= m.forget_key()?;
+    /// Asks the passphrase whether or not this device keeps a key: the one it opens takes its place.
+    pub fn ask_key(&self, ps: &PoolState) -> Result<()> {
+        match ps.members.iter().position(|s| s.encrypted) {
+            Some(i) => self.members[i].ask_key(&ps.members[i]),
+            None => Ok(()),
         }
-        Ok(had)
     }
 
     /// Assigns each remote change to a member (`create` new ones first if needed).

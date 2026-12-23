@@ -232,6 +232,19 @@ export class Pool {
       }
     }
     this.#checkEncrypted(members);
+    const key = this.#cipher;
+    if (key && members.some((s) => s.encrypted)) {
+      // The key kept here is not this folder's, or nothing shows that it is: its passphrase is needed.
+      if (!this.members.some((m) => m.unlocked)) this.cipher = null;
+      // All hold the same key file: the key of one is the others', if it opens them.
+      else
+        for (const [i, m] of this.members.entries()) {
+          const s = members[i] as RemoteState;
+          if (!s.encrypted || m.unlocked) continue;
+          await m.useKey(key, s);
+          members[i] = await m.state();
+        }
+    }
     const view = await this.#merge(members);
     const files = new Map<string, PoolFile>();
     for (const [p, member] of Object.entries(view.owner)) {
@@ -335,6 +348,8 @@ export class Pool {
     const m = this.members[i];
     if (!m || !state.members) throw new Error("This folder is not encrypted.");
     const c = await m.unlock(state.members[i] as RemoteState, passphrase);
+    for (const [j, s] of state.members.entries())
+      if (j !== i && s.encrypted) await this.members[j]?.useKey(c, s);
     this.cipher = c;
     return c;
   }

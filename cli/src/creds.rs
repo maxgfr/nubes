@@ -101,7 +101,7 @@ pub fn remove() -> Result<bool> {
     }
 }
 
-/// Where an encrypted folder's key is kept: one entry per repository and folder.
+/// Where an encrypted folder's key is kept: one entry per name (`Config::key_id`).
 fn key_account(repo: &str, prefix: &str) -> String {
     let id = nubes_core::git_blob_sha(format!("{repo}:{prefix}").as_bytes());
     format!("key-{}", &id[..16])
@@ -174,7 +174,7 @@ fn store_secret(account: &str, file: &PathBuf, secret: &str, label: &str) -> Res
             .spawn()
             .context("running /usr/bin/security")?;
         let mut stdin = child.stdin.take().context("security stdin")?;
-        let label = label.replace('"', "");
+        let label = label.replace(|c: char| c.is_control() || c == '"' || c == '\\', "");
         writeln!(
             stdin,
             "add-generic-password -U -s {SERVICE} -a {account} -l \"{label}\" -w {secret}"

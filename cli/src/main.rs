@@ -256,14 +256,12 @@ fn run(cli: Cli) -> Result<()> {
                 println!("this folder is not encrypted");
                 return Ok(());
             }
-            pool.forget_key()?;
-            pool.unlock(&ps)?;
+            pool.ask_key(&ps)?;
             println!("unlocked; the key is kept in {}", creds::store_name());
         }
         Cmd::Lock => {
             let folder = Folder::find(&start_dir(&cli.dir)?)?;
-            let (account, prefix) = folder.config.key_id();
-            if creds::remove_key(&account, &prefix)? {
+            if forget_key(&folder.config, cli.api)? {
                 println!(
                     "key removed from {}: the next sync asks for the passphrase",
                     creds::store_name()
@@ -417,6 +415,34 @@ fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// Forgets the folder's key on this device; whether there was one.
+fn forget_key(config: &Config, api: Option<String>) -> Result<bool> {
+    let load = |id: &(String, String)| creds::load_key(&id.0, &id.1);
+    let id = config.key_id();
+    let mut key = load(&id)?;
+    if let Some(old_id) = config.old_key_id() {
+        // The key an older nubes kept may be another branch's.
+        let old = load(&old_id)?;
+        if key.is_none() && old.is_some() {
+            // Reading the folder tells: its own key is then kept under its own name.
+            let gh = client(api)?;
+            Remote::new(&gh, &config.repo, &config.branch, &config.prefix)
+                .state()
+                .context("cannot tell whether the key kept for this repository is this folder's or another branch's: it was not removed")?;
+            key = load(&id)?;
+        }
+        if old.is_some() && old == key {
+            creds::remove_key(&old_id.0, &old_id.1)?;
+        } else if old.is_some() {
+            println!(
+                "a key that is not this folder's is still kept for {}",
+                config.repo
+            );
+        }
+    }
+    creds::remove_key(&id.0, &id.1)
+}
+
 /// `nubes init <name>`: joins the pool, or creates its first repository.
 fn init_pool(
     gh: &GitHub,
@@ -480,7 +506,7 @@ fn init_pool(
             prefix: String::new(),
             pool: Some(cfg),
             device,
-            encrypted: ps.encrypted(),
+            encrypted: Some(ps.encrypted()),
         },
     )?;
     folder.save_state(&State {
@@ -523,7 +549,7 @@ fn init_repo(
         prefix: prefix.to_string(),
         pool: None,
         device,
-        encrypted: false,
+        encrypted: None,
     };
     let remote = Remote::new(gh, repo, &branch, prefix);
     if encrypt {
@@ -548,7 +574,7 @@ fn init_repo(
     }
     // Asks the passphrase now (in a terminal) rather than at the first sync.
     remote.unlock(&state)?;
-    config.encrypted = state.encrypted;
+    config.encrypted = Some(state.encrypted);
     let folder = Folder::create(root, config)?;
     let where_ = if prefix.is_empty() {
         String::new()

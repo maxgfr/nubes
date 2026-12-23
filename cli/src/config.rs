@@ -26,8 +26,9 @@ pub struct Config {
     /// The folder was encrypted when this device last read it: a repository
     /// whose `.nubes/key.json` was deleted is then refused, never taken for a
     /// plain folder (files would be sent unencrypted).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub encrypted: bool,
+    /// None: linked by a nubes that did not record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -37,6 +38,12 @@ pub struct PoolConfig {
     pub name: String,
     /// A member takes no new file past this size, in bytes.
     pub max_size: u64,
+}
+
+/// Under which name a device keeps the key of a folder of one repository. Each
+/// branch has its own (`@` is in no repository's name, `:` in no branch's).
+pub fn repo_key_id(repo: &str, branch: &str, prefix: &str) -> (String, String) {
+    (format!("{repo}@{branch}"), prefix.to_string())
 }
 
 /// Under which name a device keeps a pool's key (one key for all its repositories).
@@ -49,8 +56,16 @@ impl Config {
     pub fn key_id(&self) -> (String, String) {
         match &self.pool {
             Some(p) => pool_key_id(&p.owner, &p.name),
-            None => (self.repo.clone(), self.prefix.clone()),
+            None => repo_key_id(&self.repo, &self.branch, &self.prefix),
         }
+    }
+
+    /// The name used up to version 2.0.6, the same for every branch: the key
+    /// kept there may be another folder's.
+    pub fn old_key_id(&self) -> Option<(String, String)> {
+        self.pool
+            .is_none()
+            .then(|| (self.repo.clone(), self.prefix.clone()))
     }
 }
 
@@ -151,11 +166,11 @@ impl Folder {
 
     /// Records that the folder is encrypted (see [`Config::encrypted`]).
     pub fn remember_encrypted(&self) -> Result<()> {
-        if self.config.encrypted {
+        if self.config.encrypted == Some(true) {
             return Ok(());
         }
         let config = Config {
-            encrypted: true,
+            encrypted: Some(true),
             ..self.config.clone()
         };
         write_json(&self.root.join(DIR).join("config.json"), &config)

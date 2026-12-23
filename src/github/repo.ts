@@ -128,8 +128,11 @@ const enc = new TextEncoder();
 
 export class Remote {
   readonly prefix: string;
-  /** The key of an encrypted folder, once unlocked. */
+  /** The key of an encrypted folder, once unlocked; only used once proved to be (`unlocked`). */
   cipher: Cipher | null = null;
+  /** The key file last read, by blob id, and the key proved to be its key. */
+  #keyBlob: string | null = null;
+  #proved: Cipher | null = null;
   /** Whether the last state read was of an encrypted folder. */
   encrypted = false;
   /**
@@ -182,8 +185,38 @@ export class Remote {
 
   /** The plain id of an entry of the manifest, or null while the folder is locked. */
   #plainId(path: string, e: Sealed): string | null {
-    if (!e.plainSha && this.cipher) e.plainSha = this.cipher.openId(e.id ?? "", e.blobSha, path);
+    const c = this.#key();
+    if (!e.plainSha && c) e.plainSha = c.openId(e.id ?? "", e.blobSha, path);
     return e.plainSha ?? null;
+  }
+
+  /** The key, if this device has the one of the key file `blob`. */
+  #key(blob: string | null | undefined = this.#keyBlob): Cipher | null {
+    return this.cipher === this.#proved && blob === this.#keyBlob ? this.cipher : null;
+  }
+
+  /** Whether this device has the key of the folder last read. */
+  get unlocked(): boolean {
+    return !!this.#key();
+  }
+
+  /**
+   * Uses `c`, taken from the folder's key file, if it opens what is stored
+   * here: the key file of another folder can be there in its place, with the
+   * same passphrase.
+   */
+  async useKey(c: Cipher, state: RemoteState): Promise<void> {
+    const { opens } = await import("../crypto");
+    const { full } = this.target;
+    const { files, keyBlob = null } = state;
+    const manifest = state.manifest ?? { version: MANIFEST_VERSION, files: {} };
+    const blob = (sha: string) => this.gh.blob(full, sha);
+    if (!(await opens(c, { manifest, stored: (p) => files.has(p), blob })))
+      throw new Error(
+        `The key in .nubes/key.json opens nothing in this folder of ${full}: nothing was sent. Restore .nubes/key.json, or .nubes/manifest.json, from the repository's history.`,
+      );
+    this.#keyBlob = keyBlob;
+    this.#proved = this.cipher = c;
   }
 
   async state(): Promise<RemoteState> {
@@ -209,6 +242,22 @@ export class Remote {
     const manifest: Manifest = manifestBlob
       ? await this.#manifest(manifestBlob)
       : { version: MANIFEST_VERSION, files: {} };
+    if (encrypted && keyBlob !== this.#keyBlob) {
+      this.#keyBlob = keyBlob;
+      this.#proved = null;
+      this.#known.clear(); // maybe stored for another key
+    }
+    if (encrypted && this.cipher && !this.unlocked) {
+      const c = this.cipher;
+      const { isKeyOf } = await import("../crypto");
+      const at = new Set(entries.map((e) => `${e.path}:${e.sha}`));
+      const folder = {
+        manifest,
+        stored: (p: string, e: Sealed) => at.has(`${strip}${p}${SEALED_SUFFIX}:${e.blobSha}`),
+        blob: (sha: string) => this.gh.blob(full, sha),
+      };
+      if (await isKeyOf(c, folder, find(META_PATH))) this.#proved = c;
+    }
     const stored = new Map<string, string>();
     const foreign: string[] = [];
     let hasMeta = false;
@@ -254,7 +303,7 @@ export class Remote {
       encrypted,
       keyBlob,
       manifest,
-      outdated: manifest.version !== MANIFEST_VERSION && !!this.cipher && files.size > 0,
+      outdated: manifest.version !== MANIFEST_VERSION && this.unlocked && files.size > 0,
       stored,
       foreign,
     };
@@ -315,8 +364,9 @@ export class Remote {
   async unlock(state: RemoteState, passphrase: string): Promise<Cipher> {
     if (!state.keyBlob) throw new Error("This folder is not encrypted.");
     const { unlockKey } = await import("../crypto");
-    this.cipher = await unlockKey(await this.gh.blob(this.target.full, state.keyBlob), passphrase);
-    return this.cipher;
+    const c = await unlockKey(await this.gh.blob(this.target.full, state.keyBlob), passphrase);
+    await this.useKey(c, state);
+    return c;
   }
 
   /** Makes a new, empty folder encrypted: its key, locked with `passphrase`. */
@@ -333,9 +383,7 @@ export class Remote {
         `This folder already has ${state.files.size} plain file${state.files.size === 1 ? "" : "s"}: encryption is for a new folder (a new repository, or a new folder inside one).`,
       );
     const cipher = await newCipher();
-    await this.#seal(state, await lockKey(cipher, passphrase), cipher.publicKey);
-    this.mustBeEncrypted = true;
-    this.cipher = cipher;
+    await this.#seal(state, await lockKey(cipher, passphrase), cipher);
     return cipher;
   }
 
@@ -349,35 +397,37 @@ export class Remote {
       await this.ensureMeta(state);
       state = await this.state();
     }
-    if (!state.encrypted) {
-      if (state.files.size > 0)
-        throw new Error(`${this.target.full} has plain files: it cannot join an encrypted folder.`);
-      await this.#seal(state, keyFile, cipher.publicKey);
-    }
+    if (state.encrypted) return; // another device did it: the next read checks its key file
+    if (state.files.size > 0)
+      throw new Error(`${this.target.full} has plain files: it cannot join an encrypted folder.`);
+    await this.#seal(state, keyFile, cipher);
     this.encrypted = true;
-    this.mustBeEncrypted = true;
-    this.cipher = cipher;
   }
 
   /** Commits the key file and the encrypted folder's meta.json (not content: no guard). */
-  async #seal(state: RemoteState, keyFile: Uint8Array, publicKey: string): Promise<void> {
+  async #seal(state: RemoteState, keyFile: Uint8Array, cipher: Cipher): Promise<void> {
     const { full } = this.target;
+    const keyBlob = await this.gh.createBlob(full, keyFile);
     await this.#write(
       [
-        { path: this.full(KEY_FILE), sha: await this.gh.createBlob(full, keyFile) },
+        { path: this.full(KEY_FILE), sha: keyBlob },
         {
           path: this.full(META_PATH),
-          sha: await this.gh.createBlob(full, enc.encode(this.metaText(publicKey))),
+          sha: await this.gh.createBlob(full, enc.encode(this.metaText(cipher.publicKey))),
         },
       ],
       "nubes: encrypt this folder",
       state,
     );
+    this.mustBeEncrypted = true;
+    this.#keyBlob = keyBlob;
+    this.#proved = this.cipher = cipher;
   }
 
-  #cipher(): Cipher {
-    if (!this.cipher) throw new LockedError();
-    return this.cipher;
+  #cipher(blob?: string | null): Cipher {
+    const c = this.#key(blob);
+    if (!c) throw new LockedError();
+    return c;
   }
 
   /** Throws if writing on `state` would send content of an encrypted folder in clear. */
@@ -412,7 +462,9 @@ export class Remote {
       if (got !== sha) throw new Error(`GitHub stored ${got}, expected ${sha}`);
       return;
     }
-    const blob = await this.gh.createBlob(full, await this.#cipher().encrypt(data));
+    // `state` may be one this device kept: read the folder to prove the key.
+    if (this.cipher && !this.#key(state.keyBlob)) await this.state();
+    const blob = await this.gh.createBlob(full, await this.#cipher(state.keyBlob).encrypt(data));
     this.#known.set(sha, { blob, size: data.length });
   }
 
@@ -452,6 +504,7 @@ export class Remote {
     let out: TreeChange[];
     if (state.encrypted) {
       const files = { ...state.manifest?.files };
+      const key = this.#key(state.keyBlob);
       out = [];
       for (const c of changes) {
         const path = `${this.full(c.path)}${SEALED_SUFFIX}`;
@@ -465,12 +518,13 @@ export class Remote {
           if (this.#opaque.has(c.sha)) throw new LockedError();
           throw new Error(`${c.path} was not uploaded`);
         }
+        if (!key && state.stored?.get(c.sha) !== k.blob) throw new LockedError();
         files[c.path] = { plainSha: c.sha, size: k.size, blobSha: k.blob };
         out.push({ path, sha: k.blob, ...(c.mode ? { mode: c.mode } : {}) });
       }
       const { writeManifest } = await import("../crypto");
-      const version = (!this.cipher && state.manifest?.version) || MANIFEST_VERSION;
-      const text = writeManifest({ version, files }, () => this.#cipher());
+      const version = (!key && state.manifest?.version) || MANIFEST_VERSION;
+      const text = writeManifest({ version, files }, () => this.#cipher(state.keyBlob));
       out.push({
         path: this.full(MANIFEST_FILE),
         sha: await this.gh.createBlob(full, enc.encode(text)),

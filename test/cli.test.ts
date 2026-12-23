@@ -91,6 +91,36 @@ function write(d: string, p: string, text: string) {
   writeFileSync(join(d, p), text);
 }
 
+/** The keys of encrypted folders `d`'s device keeps, by file name. */
+function keysOf(d: string): Record<string, string> {
+  const c = credDirs.get(d) as string;
+  const names = readdirSync(c).filter((f) => f.startsWith("credentials.key-"));
+  return Object.fromEntries(names.map((f) => [f, readFileSync(join(c, f), "utf8")]));
+}
+
+/** Where nubes up to 2.0.6 kept a repository's key: the same for every branch. */
+const oldKeyName = (full: string) =>
+  `credentials.key-${gitBlobSha(new TextEncoder().encode(`${full}:`)).slice(0, 16)}`;
+
+/** Leaves on `d`'s device the only key of `from`'s, as nubes up to 2.0.6 kept it. */
+function keepAsBefore(d: string, from: string, full: string) {
+  const [key] = Object.values(keysOf(from));
+  for (const f of Object.keys(keysOf(d))) rmSync(join(credDirs.get(d) as string, f));
+  writeFileSync(join(credDirs.get(d) as string, oldKeyName(full)), key as string);
+}
+
+/** Puts back the manifest of a branch (main) in version 1, as nubes up to 2.0.6 wrote it. */
+function asVersion1(full: string, contents: Record<string, string>): string {
+  const { files } = JSON.parse(fake.files(full)[".nubes/manifest.json"] as string);
+  const v1 = Object.fromEntries(
+    Object.entries<{ size: number; blobSha: string }>(files).map(([p, { size, blobSha }]) => [
+      p,
+      { plainSha: gitBlobSha(new TextEncoder().encode(contents[p])), size, blobSha },
+    ]),
+  );
+  return fake.push(full, { ".nubes/manifest.json": JSON.stringify({ version: 1, files: v1 }) });
+}
+
 let repo = "";
 let n = 0;
 beforeEach(() => {
@@ -309,6 +339,113 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(await nubes(a, ["ls"])).toContain("docs/b.txt");
     await expect(nubes(a, ["status"])).rejects.toThrow(/encrypted/);
     expect(await nubes(a, ["status"], "laptop", "test-token", pass)).toContain("would upload 1");
+  });
+
+  test("the key of another branch's folder is never used to write, nor deleted", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const a = folder();
+    write(a, "pin.txt", "1234");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    await nubes(a, ["sync"]);
+    asVersion1(repo, { "pin.txt": "1234" });
+    const b = folder();
+    write(b, "b.txt", "of the other branch");
+    const other = ["init", repo, "--branch", "other", "--encrypt"];
+    await nubes(b, other, "laptop", "test-token", pass);
+    await nubes(b, ["sync"]);
+
+    // One device, both folders, after an older nubes: it unlocked `other` last.
+    credDirs.set(b, credDirs.get(a) as string);
+    keepAsBefore(a, a, repo);
+    const keyA = Object.values(keysOf(a))[0] as string;
+    const c = folder();
+    await nubes(c, ["init", repo, "--branch", "other"], "laptop", "test-token", pass);
+    keepAsBefore(a, c, repo);
+    const keyB = Object.values(keysOf(a))[0] as string;
+    expect(keyB).not.toBe(keyA);
+    const before = fake.files(repo);
+    write(a, "new.txt", "new");
+    for (const args of [["sync"], ["push"]])
+      await expect(nubes(a, args)).rejects.toThrow(/nubes unlock/);
+    expect(fake.files(repo)).toEqual(before);
+    expect(Object.values(keysOf(a))).toEqual([keyB]);
+
+    // With its passphrase, each folder has its own key, and no passphrase is asked again.
+    await nubes(a, ["sync"], "laptop", "test-token", pass);
+    write(b, "b.txt", "edited");
+    await nubes(b, ["sync"]);
+    write(a, "new.txt", "edited too");
+    await nubes(a, ["sync"]);
+    expect(keysOf(a)[oldKeyName(repo)]).toBe(keyB);
+    expect(new Set(Object.values(keysOf(a)))).toEqual(new Set([keyA, keyB]));
+    // `lock` forgets the folder's own.
+    await nubes(a, ["lock"]);
+    expect(new Set(Object.values(keysOf(a)))).toEqual(new Set([keyB]));
+    await nubes(b, ["sync"]);
+
+    // Another device finds everything in both.
+    for (const [branch, want] of Object.entries({
+      main: { "pin.txt": "1234", "new.txt": "edited too" },
+      other: { "b.txt": "edited" },
+    })) {
+      const d = folder();
+      await nubes(d, ["init", repo, "--branch", branch], "desk", "test-token", pass);
+      await nubes(d, ["sync"], "desk");
+      for (const [p, text] of Object.entries(want)) expect(read(d, p)).toBe(text);
+    }
+  });
+
+  test("the right key kept by an older nubes is used without the passphrase; lock removes it", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const a = folder();
+    write(a, "pin.txt", "1234");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    // In a folder without files, of version 1, then of version 2.
+    keepAsBefore(a, a, repo);
+    await nubes(a, ["sync"]);
+    expect(Object.keys(keysOf(a))).toHaveLength(2);
+    asVersion1(repo, { "pin.txt": "1234" });
+    keepAsBefore(a, a, repo);
+    await nubes(a, ["sync"]);
+    expect(JSON.parse(fake.files(repo)[".nubes/manifest.json"] as string).version).toBe(2);
+    keepAsBefore(a, a, repo);
+    await nubes(a, ["sync"]);
+    // Locked before the folder was read again: the key is found to be its own, and removed.
+    keepAsBefore(a, a, repo);
+    expect(await nubes(a, ["lock"])).toContain("key removed");
+    expect(keysOf(a)).toEqual({});
+  });
+
+  test("a key file of another folder is refused, even with the same passphrase", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const [a, b] = [folder(), folder()];
+    write(a, "pin.txt", "1234");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    await nubes(a, ["sync"]);
+    asVersion1(repo, { "pin.txt": "1234" });
+    await nubes(b, ["init", repo, "--branch", "other", "--encrypt"], "x", "test-token", pass);
+    for (const f of [".nubes/key.json", ".nubes/meta.json"])
+      fake.push(repo, { [f]: fake.files(repo, "other")[f] as string });
+    const before = fake.files(repo);
+    const c = folder();
+    await expect(
+      (async () => {
+        await nubes(c, ["init", repo], "desk", "test-token", pass);
+        await nubes(c, ["sync"], "desk");
+      })(),
+    ).rejects.toThrow(/opens nothing in this folder/);
+    expect(fake.files(repo)).toEqual(before);
+  });
+
+  test("a wrong passphrase given to unlock leaves the key this device keeps", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const a = folder();
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    const kept = keysOf(a);
+    await expect(
+      nubes(a, ["unlock"], "laptop", "test-token", { NUBES_PASSPHRASE: "wrong" }),
+    ).rejects.toThrow(/wrong passphrase/);
+    expect(keysOf(a)).toEqual(kept);
   });
 
   test("a plain id added to a version 2 entry is dropped, as by the web app: never adopted nor sealed", async () => {

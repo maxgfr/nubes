@@ -394,6 +394,66 @@ describe("manifest versions", () => {
     }
   });
 
+  test("the key of another folder never writes: nothing is rewritten nor sent before the passphrase", async () => {
+    const { fake, gh, cipher } = await version1();
+    // A folder made again in the place of another, or files an older nubes sealed with that key.
+    const wrong = await newCipher();
+    const empty = await gh.createBlob("octo/files", await wrong.encrypt(new Uint8Array(0)));
+    const m = read(fake);
+    m.files["mixed.txt"] = { plainSha: gitBlobSha(new Uint8Array(0)), size: 0, blobSha: empty };
+    const head = (await gh.head("octo/files", "main")) as string;
+    const tree = await gh.createTree("octo/files", await gh.commitTree("octo/files", head), [
+      { path: "mixed.txt.pqbox", sha: empty },
+      { path: MANIFEST, sha: await gh.createBlob("octo/files", bytes(JSON.stringify(m))) },
+    ]);
+    const mixed = await gh.createCommit("octo/files", "mixed", tree, [head]);
+    await gh.updateRef("octo/files", "main", mixed);
+
+    const p = open(gh, wrong);
+    const s = await p.state();
+    expect([...s.files.keys()].sort()).toEqual(["a.txt", "b/c.txt", "mixed.txt"]);
+    await p.ensureMeta(s);
+    await expect(p.put(bytes("D"), gitBlobSha(bytes("D")), s)).rejects.toBeInstanceOf(LockedError);
+    expect(read(fake)).toEqual(m);
+    // It counts as locked, and its passphrase opens it.
+    expect(p.cipher).toBeNull();
+    await p.unlock(await p.state(), PASS);
+    await p.ensureMeta(await p.state());
+    expect(read(fake).version).toBe(2);
+    const other = open(gh, cipher);
+    const a = (await other.state()).files.get("a.txt")?.sha as string;
+    expect(text(await other.get(a))).toBe("A");
+    // The wrong key again, now that the ids are sealed: locked, not "altered".
+    const q = open(gh, wrong);
+    expect((await q.state()).files.size).toBe(3);
+    expect(q.cipher).toBeNull();
+  });
+
+  test("a state kept by this device does not make an unproved key write", async () => {
+    const { gh, cipher } = await version1();
+    const kept = await open(gh, cipher).state();
+    const p = open(gh, await newCipher());
+    const d = gitBlobSha(bytes("D"));
+    await expect(p.put(bytes("D"), d, kept)).rejects.toBeInstanceOf(LockedError);
+    await expect(p.commit([{ path: "a.txt", sha: null }], "rm", kept)).resolves.toBeString();
+    const { version, files } = (await open(gh, cipher).state()).manifest ?? {};
+    expect([version, Object.keys(files ?? {})]).toEqual([1, ["b/c.txt"]]);
+  });
+
+  test("the key file of another folder is refused, even with the same passphrase", async () => {
+    const { fake, gh, remote } = await version1();
+    const theirs = await newCipher();
+    fake.push("octo/files", {
+      ".nubes/key.json": text(await lockKey(theirs, PASS)),
+      ".nubes/meta.json": remote().metaText(theirs.publicKey),
+    });
+    const before = read(fake);
+    const p = open(gh, null);
+    await expect(p.unlock(await p.state(), PASS)).rejects.toThrow("opens nothing in this folder");
+    await p.ensureMeta(await p.state());
+    expect(read(fake)).toEqual(before);
+  });
+
   test("a plain id added to a version 2 entry is dropped, never adopted nor sealed", async () => {
     const { fake, gh, cipher } = await version1();
     const p = open(gh, cipher);

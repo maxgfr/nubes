@@ -56,9 +56,11 @@
   sending files in clear. A repository added to the pool, or emptied, gets the
   folder's key before anything is written to it.
   A replaced `key.json` is not used by devices that already keep the key, and
-  a new device would refuse it ("wrong passphrase"); in a pool, a `key.json`
+  a new device would refuse it ("wrong passphrase", or that it opens nothing in
+  the folder if it is the one of your other folder with the same passphrase); in a pool, a `key.json`
   that differs from the others is refused by every device. A device never
-  takes the public key from `meta.json`, only from the key it unlocked.
+  takes the public key from `meta.json`, only from the key it unlocked; it compares
+  the two before it uses a key it kept (with a changed `meta.json` it asks the passphrase).
 - A new device only knows what the repository says. If someone removed every
   trace of encryption (key file, manifest, encrypted files), it sees a plain
   folder: when a folder you encrypted does not ask for its passphrase, stop.

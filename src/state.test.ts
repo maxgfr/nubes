@@ -246,6 +246,28 @@ describe("files added offline to an encrypted folder", () => {
   });
 });
 
+describe("the key this device keeps", () => {
+  test("stays when it cannot be opened: only the user forgets it", async () => {
+    const kept = new Map([["nubes.key.v1:octo/files#main#", "not a key"]]);
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => kept.get(k) ?? null,
+        setItem: (k: string, v: string) => void kept.set(k, v),
+        removeItem: (k: string) => void kept.delete(k),
+      },
+    });
+    try {
+      await state.chooseRepo({ ...LINK });
+      expect(kept.get("nubes.key.v1:octo/files#main#")).toBe("not a key");
+      state.lockFolder();
+      expect(kept.has("nubes.key.v1:octo/files#main#")).toBe(false);
+    } finally {
+      Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+});
+
 describe("the queue on the device", () => {
   test("a failed read never wipes it", async () => {
     await queue({ "a.txt": "A" });

@@ -12,7 +12,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::config::PoolConfig;
+use crate::config::{pool_key_id, repo_key_id, PoolConfig};
 use crate::crypt::{altered, Cipher};
 
 pub const API: &str = "https://api.github.com";
@@ -595,6 +595,9 @@ pub const MANIFEST_FILE: &str = ".nubes/manifest.json";
 const MANIFEST_VERSION: u32 = 2;
 /// An encrypted folder of format version 2 (age), no longer read.
 const LEGACY_KEY_FILE: &str = ".nubes/key.age";
+/// How many stored files are tried, smallest first, to prove a key (one may be damaged).
+const KEY_TRIES: usize = 3;
+const LOCKED: &str = "this folder is encrypted and locked: run `nubes unlock`";
 const FOLDER_META: &str = ".nubes/meta.json";
 
 /// One file of an encrypted folder, as the manifest records it.
@@ -685,12 +688,18 @@ pub struct Remote<'a> {
     pub full: String,
     pub branch: String,
     pub prefix: String,
-    /// Under which name this device keeps the folder's key: `(repo, prefix)`,
-    /// or the pool's for a member of a pool (one key for all of them).
+    /// Under which name this device keeps the folder's key (`Config::key_id`).
     key_id: (String, String),
+    /// Where nubes up to 2.0.6 kept it (`Config::old_key_id`).
+    old_key_id: Option<(String, String)>,
     /// Member of a pool: the pool and its index, written into its meta.json.
     pool: Option<(PoolConfig, u32)>,
+    /// The folder's key: only ever one proved to be (`find_key`, `use_key`).
     cipher: RefCell<Option<Cipher>>,
+    /// The key file, by blob id, `cipher` was proved for.
+    key_blob: RefCell<Option<String>>,
+    /// This device keeps a key for the folder that is not proved to be its own.
+    unproved: Cell<bool>,
     encrypted: Cell<bool>,
     /// The folder is known as encrypted (this device's config or key, its
     /// pool, or a state read before): `put` and `commit` then refuse to write
@@ -712,10 +721,13 @@ impl<'a> Remote<'a> {
             gh,
             full: full.to_string(),
             branch: branch.to_string(),
-            key_id: (full.to_string(), prefix.clone()),
+            key_id: repo_key_id(full, branch, &prefix),
+            old_key_id: Some((full.to_string(), prefix.clone())),
             prefix,
             pool: None,
             cipher: RefCell::new(None),
+            key_blob: RefCell::new(None),
+            unproved: Cell::new(false),
             encrypted: Cell::new(false),
             must_be_encrypted: Cell::new(false),
             known: RefCell::new(HashMap::new()),
@@ -728,7 +740,8 @@ impl<'a> Remote<'a> {
     pub fn member(gh: &'a GitHub, pool: &PoolConfig, index: u32, branch: &str) -> Self {
         let full = format!("{}/{}-{index}", pool.owner, pool.name);
         let mut r = Self::new(gh, &full, branch, "");
-        r.key_id = crate::config::pool_key_id(&pool.owner, &pool.name);
+        r.key_id = pool_key_id(&pool.owner, &pool.name);
+        r.old_key_id = None;
         r.pool = Some((pool.clone(), index));
         r
     }
@@ -858,6 +871,20 @@ impl<'a> Remote<'a> {
             if let Some(m) = find(MANIFEST_FILE) {
                 s.manifest = self.manifest(&m)?;
             }
+            let same = self.key_blob.replace(s.key_blob.clone()) == s.key_blob;
+            if !same {
+                self.known.borrow_mut().clear(); // maybe stored for another key
+            }
+            if !same || self.cipher.borrow().is_none() {
+                let tree: HashSet<(&str, &str)> = entries
+                    .iter()
+                    .map(|e| (e.path.as_str(), e.sha.as_str()))
+                    .collect();
+                self.find_key(&s.manifest, find(FOLDER_META).as_deref(), |p, m| {
+                    let path = format!("{strip}{p}{SEALED_SUFFIX}");
+                    tree.contains(&(path.as_str(), m.blob_sha.as_str()))
+                })?;
+            }
         }
         for e in entries {
             if e.path == META_PATH {
@@ -934,8 +961,136 @@ impl<'a> Remote<'a> {
         Ok(true)
     }
 
-    pub fn set_cipher(&self, c: Cipher) {
+    /// `c` is the key this run just locked in `key_file`.
+    fn set_new_key(&self, c: Cipher, key_file: &[u8]) {
+        *self.key_blob.borrow_mut() = Some(nubes_core::git_blob_sha(key_file));
         *self.cipher.borrow_mut() = Some(c);
+    }
+
+    /// Uses `c`, taken from the folder's key file, if it opens what is stored
+    /// here: the key file of another folder can be there in its place, with the
+    /// same passphrase.
+    pub fn use_key(&self, c: Cipher, state: &RemoteState) -> Result<()> {
+        if !self.opens(&c, &state.manifest, |p, _| state.files.contains_key(p))? {
+            bail!(
+                "the key in .nubes/key.json opens nothing in this folder of {}: nothing was sent. Restore .nubes/key.json, or .nubes/manifest.json, from the repository's history",
+                self.full
+            );
+        }
+        *self.key_blob.borrow_mut() = state.key_blob.clone();
+        *self.cipher.borrow_mut() = Some(c);
+        Ok(())
+    }
+
+    /// Fails unless this device has the key of the folder as `state` shows it.
+    fn check_key(&self, state: &RemoteState) -> Result<()> {
+        if self.cipher.borrow().is_none() || *self.key_blob.borrow() != state.key_blob {
+            bail!(LOCKED);
+        }
+        Ok(())
+    }
+
+    /// Takes the key this device keeps for the folder, if it is proved to be
+    /// this folder's. It may not be: the name used up to 2.0.6 was the same for
+    /// every branch of the repository, and a folder can be made again in the
+    /// place of another. A key that is not proved is neither used nor deleted.
+    fn find_key(
+        &self,
+        m: &Manifest,
+        meta: Option<&str>,
+        stored: impl Fn(&str, &Sealed) -> bool,
+    ) -> Result<()> {
+        self.unproved.set(false);
+        // The key in use, when another key file came in the place of its own.
+        if let Some(c) = self.cipher.take() {
+            if self.is_key(&c, m, meta, &stored)? {
+                *self.cipher.borrow_mut() = Some(c);
+                return Ok(());
+            }
+        }
+        let load = |id: &(String, String)| crate::creds::load_key(&id.0, &id.1);
+        let own = load(&self.key_id)?;
+        let old = match (&own, &self.old_key_id) {
+            (None, Some(id)) => load(id)?,
+            _ => None,
+        };
+        let Some(secret) = own.as_ref().or(old.as_ref()) else {
+            return Ok(());
+        };
+        let c = match Cipher::parse(secret) {
+            Ok(c) if self.is_key(&c, m, meta, &stored)? => c,
+            _ => {
+                self.unproved.set(true);
+                return Ok(());
+            }
+        };
+        if old.is_some() {
+            // Under its own name from now on. The old entry stays, for the
+            // other branches (and a failure here only means trying again).
+            let _ = crate::creds::store_key(&self.key_id.0, &self.key_id.1, secret);
+        }
+        *self.cipher.borrow_mut() = Some(c);
+        Ok(())
+    }
+
+    /// Whether `c` is the key of the folder with this manifest and this
+    /// meta.json. Version 2 proves it: only that key opens its ids. Version 1,
+    /// or a folder without files, does not: the public key written with the key
+    /// file must be `c`'s, and a stored file must open. (Not a file alone: under
+    /// a shared name, an older nubes may have added some with the wrong key.)
+    fn is_key(
+        &self,
+        c: &Cipher,
+        m: &Manifest,
+        meta: Option<&str>,
+        stored: impl Fn(&str, &Sealed) -> bool,
+    ) -> Result<bool> {
+        let sealed = m.version != 1 && !m.files.is_empty();
+        if sealed && self.opens(c, m, &stored)? {
+            return Ok(true);
+        }
+        let Some(meta) = meta else {
+            return Ok(false);
+        };
+        let meta: Value =
+            serde_json::from_slice(&self.gh.blob(&self.full, meta)?).unwrap_or_default();
+        if meta["publicKey"] != c.public_key().as_str() {
+            return Ok(false);
+        }
+        // `sealed`: the right key, for ids that were altered (`plain_id` says so).
+        Ok(sealed || self.opens(c, m, &stored)?)
+    }
+
+    /// Whether `c` opens what the folder holds, true if it is empty: one of the
+    /// sealed ids of `m`, or in version 1 one of the files that are `stored`.
+    fn opens(
+        &self,
+        c: &Cipher,
+        m: &Manifest,
+        stored: impl Fn(&str, &Sealed) -> bool,
+    ) -> Result<bool> {
+        if m.version != 1 {
+            return Ok(m.files.is_empty()
+                || m.files.iter().any(|(path, e)| {
+                    let id = e.id.as_deref().unwrap_or_default();
+                    c.open_id(id, &e.blob_sha, path).is_ok()
+                }));
+        }
+        let mut files: Vec<&Sealed> = m
+            .files
+            .iter()
+            .filter(|(path, e)| stored(path, e))
+            .map(|(_, e)| e)
+            .collect();
+        files.sort_by_key(|e| e.size);
+        for e in files.iter().take(KEY_TRIES) {
+            let data = self.gh.blob(&self.full, &e.blob_sha)?;
+            let plain = c.decrypt(&data).map(|d| nubes_core::git_blob_sha(&d));
+            if plain.ok() == e.plain_sha {
+                return Ok(true);
+            }
+        }
+        Ok(files.is_empty())
     }
 
     /// From now on, nothing is written here in clear.
@@ -952,28 +1107,29 @@ impl<'a> Remote<'a> {
     }
 
     /// Makes sure an encrypted folder can be read and written: the key this
-    /// device keeps, or the passphrase (then the key is kept for next time).
+    /// device keeps (`state` found it), or the passphrase.
     pub fn unlock(&self, state: &RemoteState) -> Result<()> {
-        if !state.encrypted || self.cipher.borrow().is_some() {
+        if !state.encrypted || self.check_key(state).is_ok() {
             return Ok(());
         }
-        if let Some(secret) = crate::creds::load_key(&self.key_id.0, &self.key_id.1)? {
-            self.set_cipher(Cipher::parse(&secret)?);
-            return Ok(());
+        if self.unproved.get() {
+            eprintln!(
+                "the key kept on this device is not used: nothing shows that it is the key of this folder of {}",
+                self.full
+            );
         }
+        self.ask_key(state)
+    }
+
+    /// Opens the folder with its passphrase; the key is kept for next time.
+    pub fn ask_key(&self, state: &RemoteState) -> Result<()> {
         let key_blob = state.key_blob.as_deref().context("no key in this folder")?;
         let key_file = self.gh.blob(&self.full, key_blob)?;
         let pass = crate::crypt::passphrase("Passphrase of this encrypted folder: ", false)?;
         let c = Cipher::unlock(&key_file, &pass)?;
-        crate::creds::store_key(&self.key_id.0, &self.key_id.1, &c.secret())?;
-        self.set_cipher(c);
-        Ok(())
-    }
-
-    /// Forgets the key this device keeps for the folder.
-    pub fn forget_key(&self) -> Result<bool> {
-        *self.cipher.borrow_mut() = None;
-        crate::creds::remove_key(&self.key_id.0, &self.key_id.1)
+        let secret = c.secret();
+        self.use_key(c, state)?;
+        crate::creds::store_key(&self.key_id.0, &self.key_id.1, &secret)
     }
 
     /// Makes a new, empty folder encrypted: its key, locked with `passphrase`.
@@ -992,10 +1148,11 @@ impl<'a> Remote<'a> {
             );
         }
         let c = Cipher::generate()?;
-        self.seal(&state, &c.lock(passphrase)?, &c.public_key())?;
+        let key_file = c.lock(passphrase)?;
+        self.seal(&state, &key_file, &c.public_key())?;
         self.require_encrypted();
         crate::creds::store_key(&self.key_id.0, &self.key_id.1, &c.secret())?;
-        self.set_cipher(Cipher::parse(&c.secret())?);
+        self.set_new_key(Cipher::parse(&c.secret())?, &key_file);
         Ok(c)
     }
 
@@ -1006,19 +1163,20 @@ impl<'a> Remote<'a> {
         if self.ensure_meta(&state)? {
             state = self.state()?;
         }
-        let c = Cipher::parse(secret)?;
-        if !state.encrypted {
-            if !state.files.is_empty() {
-                bail!(
-                    "{} has plain files: it cannot join an encrypted pool",
-                    self.full
-                );
-            }
-            self.seal(&state, key_file, &c.public_key())?;
+        if state.encrypted {
+            return Ok(()); // another device did it: the next read checks its key file
         }
+        if !state.files.is_empty() {
+            bail!(
+                "{} has plain files: it cannot join an encrypted pool",
+                self.full
+            );
+        }
+        let c = Cipher::parse(secret)?;
+        self.seal(&state, key_file, &c.public_key())?;
         self.encrypted.set(true);
         self.require_encrypted();
-        self.set_cipher(c);
+        self.set_new_key(c, key_file);
         Ok(())
     }
 
@@ -1066,6 +1224,7 @@ impl<'a> Remote<'a> {
             }
             return Ok(());
         }
+        self.check_key(state)?;
         let sealed = self.with_cipher(|c| c.encrypt(data))?;
         let blob = self.gh.create_blob(&self.full, &sealed)?;
         self.known
@@ -1092,7 +1251,7 @@ impl<'a> Remote<'a> {
     fn with_cipher<T>(&self, f: impl FnOnce(&Cipher) -> Result<T>) -> Result<T> {
         match self.cipher.borrow().as_ref() {
             Some(c) => f(c),
-            None => bail!("this folder is encrypted and locked: run `nubes unlock`"),
+            None => bail!(LOCKED),
         }
     }
 
@@ -1111,9 +1270,7 @@ impl<'a> Remote<'a> {
         let Some(e) = m.files.get(path) else {
             return Ok(None);
         };
-        let plain = self
-            .plain_id(&m, path, e)?
-            .context("this folder is encrypted and locked: run `nubes unlock`")?;
+        let plain = self.plain_id(&m, path, e)?.context(LOCKED)?;
         self.known
             .borrow_mut()
             .insert(plain.clone(), (e.blob_sha.clone(), e.size));
@@ -1126,6 +1283,7 @@ impl<'a> Remote<'a> {
         self.refuse_clear(state)?;
         let mut out: Vec<Change> = Vec::new();
         if state.encrypted {
+            self.check_key(state)?;
             let mut manifest = state.manifest.clone();
             manifest.version = MANIFEST_VERSION;
             for c in changes {

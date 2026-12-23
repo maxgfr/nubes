@@ -90,7 +90,15 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
 - Each device asks the passphrase once and keeps the secret key: the CLI in
   the macOS Keychain or a 0600 file next to its credentials (base64url), the
   web app like its token (localStorage when signed in to stay, else the tab's
-  session), with the public key.
+  session), with the public key. It is kept per repository, branch and folder
+  (up to CLI 2.0.6, the branch did not count).
+- **A kept key is checked against the folder before it is used**, as the folder
+  may have been made again, or the key kept for another branch: in version 2 it
+  must open one of the ids; in version 1, or without files, it must be the
+  `publicKey` of the folder's `meta.json`, and open one of the three smallest
+  files if there are any. A key that does not pass is left where it is, nothing
+  is written, and the passphrase is asked. The key that `key.json` then gives
+  must open an id or a file too.
 - `manifest.json` of another version than 1 and 2 is refused, with its version
   in the message, whatever its entries look like.
 - Version 2 (age, X25519) is no longer read: a folder that holds

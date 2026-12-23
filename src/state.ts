@@ -141,7 +141,7 @@ async function restoreKey(l: Link): Promise<void> {
     const { cipherFor } = await import("./crypto");
     keep(l, await cipherFor(secret), false);
   } catch {
-    forgetKey(l);
+    // Not a key, or its code did not load: the passphrase is asked, what is kept stays.
   }
 }
 
