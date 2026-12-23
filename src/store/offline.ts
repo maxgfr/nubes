@@ -173,16 +173,19 @@ export function loadDrafts(l: Link): Promise<Draft[]> {
   );
 }
 
+/** Keeps a text, or forgets the one kept for `path` if it is still `forget`. */
+export type DraftEdit = Draft | { path: string; forget: string };
+
 /**
- * Keeps (or, with null, forgets) the text of these paths; the others stay
- * as another tab may have left them. Returns what is kept, once stored.
+ * Applies `edits`; the text of other paths, or another text for the same one,
+ * stays as another tab may have left it. Returns what is kept, once stored.
  */
-export function changeDrafts(l: Link, edits: [string, Draft | null][]): Promise<Draft[]> {
+export function changeDrafts(l: Link, edits: DraftEdit[]): Promise<Draft[]> {
   return idbUpdate<Draft[]>(draftsKey(l), (now) => {
     const byPath = new Map((now ?? []).map((d) => [d.path, d]));
-    for (const [path, d] of edits) {
-      if (d) byPath.set(path, d);
-      else byPath.delete(path);
+    for (const e of edits) {
+      if (!("forget" in e)) byPath.set(e.path, e);
+      else if (byPath.get(e.path)?.text === e.forget) byPath.delete(e.path);
     }
     return [...byPath.values()];
   });

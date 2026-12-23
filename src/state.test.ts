@@ -621,14 +621,12 @@ describe("signing out", () => {
     await state.refresh(true);
     await Bun.sleep(0);
     db.set("tree:octo/diary#main#", { encrypted: true });
-    await changeDrafts({ repo: "octo/diary", branch: "main", prefix: "" }, [
-      ["day.md", draft("day.md")],
-    ]);
+    await changeDrafts({ repo: "octo/diary", branch: "main", prefix: "" }, [draft("day.md")]);
     await addPending({ repo: "octo/diary", branch: "main", prefix: "" }, [
       { path: "scan.pdf", file: new Blob(["S"]) },
     ]);
     // Of a folder that is not encrypted: not asked about.
-    await changeDrafts(LINK, [["plain.md", draft("plain.md")]]);
+    await changeDrafts(LINK, [draft("plain.md")]);
 
     expect(await state.readableHere()).toEqual([]);
     const items = await state.readableHere(true);
@@ -688,7 +686,7 @@ describe("text typed and not saved", () => {
 
   test("does not touch what another tab keeps, and the latest text wins", async () => {
     const theirs = { path: "theirs.md", baseSha: null, text: "T", at: 1 };
-    await changeDrafts(LINK, [["theirs.md", theirs]]);
+    await changeDrafts(LINK, [theirs]);
     const first = state.keepText("mine.md", { baseSha: null, text: "o" });
     void state.keepText("mine.md", { baseSha: null, text: "on" });
     void state.keepText("mine.md", { baseSha: null, text: "one" });
@@ -700,6 +698,33 @@ describe("text typed and not saved", () => {
     expect(state.wouldLose()).toBe(false);
     await state.keepText("mine.md", null);
     expect((await loadDrafts(LINK)).map((d) => d.path)).toEqual(["theirs.md"]);
+  });
+
+  test("saving or discarding it leaves what another tab typed over the same file since", async () => {
+    const elsewhere = (text: string) =>
+      changeDrafts(LINK, [{ path: "note.md", baseSha: null, text, at: 2 }]);
+    const kept = async () => (await loadDrafts(LINK)).map((d) => d.text);
+    await state.refresh(true);
+    await state.keepText("note.md", { baseSha: null, text: "from this tab" });
+    await elsewhere("longer, from the other tab");
+    expect(await state.saveText("note.md", null, "from this tab")).toBe("note.md");
+    await state.keepText("note.md", null);
+    expect(await kept()).toEqual(["longer, from the other tab"]);
+    expect(state.unsaved.value.map((d) => d.text)).toEqual(["longer, from the other tab"]);
+
+    // Opened again from what was kept, then discarded without typing.
+    await state.keepText("note.md", null, "an older one");
+    expect(await kept()).toEqual(["longer, from the other tab"]);
+    await state.keepText("note.md", null, "longer, from the other tab");
+    expect(await kept()).toEqual([]);
+  });
+
+  test("typing then discarding at once leaves nothing behind", async () => {
+    const typing = state.keepText("note.md", { baseSha: null, text: "o" });
+    void state.keepText("note.md", { baseSha: null, text: "on" });
+    void state.keepText("note.md", null);
+    await typing;
+    expect(await loadDrafts(LINK)).toEqual([]);
   });
 
   test("warns before leaving when the device cannot keep it", async () => {

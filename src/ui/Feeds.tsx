@@ -45,7 +45,7 @@ export function Editor(props: {
     const where = await saveText(props.path, props.baseSha, text.value);
     saving.value = false;
     if (!where) return;
-    void keepText(props.path, null);
+    void keepText(props.path, null, props.draft);
     props.onClose();
   };
   return (
@@ -77,7 +77,7 @@ export function Editor(props: {
             type="button"
             class="btn small danger"
             onClick={() => {
-              void keepText(props.path, null);
+              void keepText(props.path, null, props.draft);
               props.onClose();
             }}
           >
@@ -109,7 +109,11 @@ export function Editor(props: {
             const next = e.currentTarget.value;
             text.value = next;
             const same = props.draft === undefined && next === props.initial;
-            void keepText(props.path, same ? null : { baseSha: props.baseSha, text: next });
+            void keepText(
+              props.path,
+              same ? null : { baseSha: props.baseSha, text: next },
+              props.draft,
+            );
           }}
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "s") {

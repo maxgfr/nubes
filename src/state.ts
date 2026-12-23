@@ -26,6 +26,7 @@ import {
   changeDrafts,
   clearPinCache,
   type Draft,
+  type DraftEdit,
   dropPending,
   eraseUnsent,
   forgetOffline,
@@ -351,6 +352,7 @@ export async function chooseRepo(next: Link | null): Promise<void> {
   saveLink(next);
   // Files of the folder left behind are never sent to the next one.
   failedFiles.clear();
+  storedText.clear();
   batch(() => {
     link.value = next;
     remoteState.value = null;
@@ -377,7 +379,10 @@ async function readUnsaved(l: Link): Promise<void> {
   if (link.value === l) unsaved.value = list;
 }
 
-const textEdits = new Map<string, Draft | null>();
+/** The last thing asked for each path: a text to keep, or null (with the text the editor opened, if any). */
+const textEdits = new Map<string, Draft | { opened: string | undefined }>();
+/** What this tab stored for each path of the current folder. Another tab may have replaced it since. */
+const storedText = new Map<string, string>();
 let storingText = false;
 let textLeft = false;
 /** The text being typed could not be stored: closing the page would lose it. */
@@ -385,25 +390,37 @@ let textAtRisk = false;
 
 /**
  * Keeps on this device what is typed over `path`, until it is saved or
- * discarded (`draft` null). One write at a time; the latest text wins.
+ * discarded (`draft` null). One write at a time; the latest text wins. Only
+ * this tab's text is forgotten: the last one it stored, or else the one it
+ * `opened`. What another tab typed over the same file meanwhile stays.
  */
 export async function keepText(
   path: string,
   draft: { baseSha: string | null; text: string } | null,
+  opened?: string,
 ): Promise<void> {
   const l = link.value;
   if (!l) return;
   textLeft = draft !== null;
-  textEdits.set(path, draft && { path, ...draft, at: Date.now() });
+  textEdits.set(path, draft ? { path, ...draft, at: Date.now() } : { opened });
   if (storingText) return;
   storingText = true;
   try {
     while (textEdits.size > 0) {
-      const edits = [...textEdits];
+      const edits = [...textEdits].flatMap(([p, e]): DraftEdit[] => {
+        if (!("opened" in e)) return [e];
+        const forget = storedText.get(p) ?? e.opened;
+        return forget === undefined ? [] : [{ path: p, forget }];
+      });
       textEdits.clear();
       const list = await changeDrafts(l, edits);
       textAtRisk = false;
-      if (link.value === l) unsaved.value = list;
+      if (link.value !== l) continue;
+      for (const e of edits) {
+        if ("forget" in e) storedText.delete(e.path);
+        else storedText.set(e.path, e.text);
+      }
+      unsaved.value = list;
     }
   } catch {
     textEdits.clear();
