@@ -30,9 +30,8 @@ import {
   type LinkedFolder,
   linkedFolder,
   linkFolder,
-  syncFolder,
   unlinkFolder,
-} from "../sync/folder";
+} from "../sync/link";
 import { isAppleTouch } from "./drop";
 import { basename, dirname, humanSize, kindOf, mimeOf, timeAgo } from "./format";
 import { IconDownload, IconHistory, IconPencil } from "./icons";
@@ -608,6 +607,8 @@ export function FolderSync() {
         auto.value = false;
         return;
       }
+      status.value = "Reading the repository"; // before the wait: one sync at a time
+      const { syncFolder } = await import("../sync/folder");
       const res = await syncFolder(r, l, deviceName(), (t) => {
         status.value = t;
       });

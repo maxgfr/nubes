@@ -48,7 +48,7 @@ import {
   saveLink,
   saveToken,
 } from "./store/settings";
-import { stamp } from "./sync/folder";
+import { stamp } from "./sync/link";
 import { basename, joinPath } from "./ui/format";
 import { filesUnder } from "./ui/listing";
 
