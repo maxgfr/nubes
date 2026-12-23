@@ -9,7 +9,8 @@
 - `cli/`: the `nubes` binary. `src/github.rs` mirrors `src/github/client.ts`;
   keep the two clients in step.
 - `src/`: the Preact web app. Only `api.github.com` is reachable (CSP in
-  `scripts/build.ts`); URLs must stay relative (site served under `/nubes/`).
+  `scripts/build.ts`); URLs must stay relative (the site works under any base).
+  `public/move.html` is the same on every site of maxgfr.fr: never edited here.
 - Cryptography goes through pqbox only (`pqbox` crate and npm package, suite
   `pqbox-max`), never a hand-written primitive. `cli/src/crypt.rs` and
   `src/crypto.ts` mirror each other: same labels (`nubes/v<N>/<purpose>`),

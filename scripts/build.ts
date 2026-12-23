@@ -1,6 +1,6 @@
 /**
  * Production build: Bun.build on index.html, hashed assets, relative paths
- * only (the site lives under /nubes/), a CSP injected into the page, the
+ * only (the site works under any base), a CSP injected into the page, the
  * engine's WebAssembly copied as a hashed asset, and a generated service
  * worker that precaches all of it.
  *
@@ -92,7 +92,7 @@ export function auditHtml(html: string): void {
   for (const m of html.matchAll(/\b(?:src|href)\s*=\s*"([^"]*)"/gi)) {
     const url = m[1] ?? "";
     if (/^(?:[a-z]+:)?\/\//i.test(url)) fail(`external URL: ${url}`);
-    if (url.startsWith("/")) fail(`absolute path (breaks the /nubes/ base): ${url}`);
+    if (url.startsWith("/")) fail(`absolute path (breaks a base other than /): ${url}`);
   }
 }
 
@@ -144,7 +144,8 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   await writeFile(page, html);
 
   // 5. Service worker, versioned by the content hash of everything it caches.
-  const files = (await listFiles(outdir)).filter((f) => f !== "sw.js");
+  // move.html stands apart: the worker neither keeps nor answers it.
+  const files = (await listFiles(outdir)).filter((f) => f !== "sw.js" && f !== "move.html");
   const hash = createHash("sha256");
   for (const f of files) {
     hash.update(f);
@@ -165,7 +166,7 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   });
   assertOk(sw, "service worker build");
 
-  return { outdir, version, files: [...files, "sw.js"] };
+  return { outdir, version, files: [...files, "move.html", "sw.js"] };
 }
 
 if (import.meta.main) {

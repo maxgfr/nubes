@@ -96,6 +96,24 @@ test("the page refuses to talk to anything but GitHub (CSP)", async ({ page }) =
   expect(csp).not.toContain("unsafe-inline");
 });
 
+test("the page that brings data from the old address is not the service worker's", async ({
+  page,
+}) => {
+  await page.goto("/");
+  // The worker is installed and answers for this site.
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await page.goto("/move.html");
+  await expect(page.getByRole("heading", { name: "Bring your data here" })).toBeVisible();
+  const kept = await page.evaluate(async () => {
+    const paths: string[] = [];
+    for (const name of await caches.keys())
+      for (const r of await (await caches.open(name)).keys()) paths.push(new URL(r.url).pathname);
+    return paths;
+  });
+  expect(kept).toContain("/index.html");
+  expect(kept).not.toContain("/move.html");
+});
+
 test("the repository list can be searched, and the token changed", async ({ page, gh }) => {
   gh.addRepo("octo/photos");
   gh.addRepo("octo/notes-archive");

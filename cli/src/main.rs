@@ -42,7 +42,7 @@ const DEFAULT_MAX_SIZE: u64 = 5 << 30;
     name = "nubes",
     version,
     about = "Sync a folder with GitHub repositories you own.",
-    after_help = "Web app: https://maxgfr.github.io/nubes/  ·  Docs: https://github.com/maxgfr/nubes"
+    after_help = "Web app: https://nubes.maxgfr.fr/  ·  Docs: https://github.com/maxgfr/nubes"
 )]
 struct Cli {
     /// The synced folder (default: the current directory or one of its parents).

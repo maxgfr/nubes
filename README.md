@@ -10,7 +10,11 @@ device, sync a folder from the terminal, get every version back from the
 history. There is no nubes server: the web app and the CLI talk to the GitHub
 API directly with a fine-grained token you create.
 
-**Web app:** https://maxgfr.github.io/nubes/ · **CLI:** `brew install maxgfr/tap/nubes`
+**Web app:** https://nubes.maxgfr.fr/ · **CLI:** `brew install maxgfr/tap/nubes`
+
+Used it at its old address, `maxgfr.github.io/nubes`? A browser keeps the data of
+each address apart: https://nubes.maxgfr.fr/move.html copies yours. A folder of
+this computer kept in sync has to be linked again.
 
 ## How it works
 

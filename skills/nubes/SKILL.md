@@ -11,7 +11,7 @@ photos`), it stores the files in private repositories `photos-1`,
 reaches 5 GB (`--max-size`), and shows them as one folder. It can also use
 one existing repository (or a sub-folder of one). Files are stored as
 ordinary files in git, so every version stays in the history. The web app at
-https://maxgfr.github.io/nubes/ reads the same repositories.
+https://nubes.maxgfr.fr/ reads the same repositories.
 
 ## Setup (once per folder)
 

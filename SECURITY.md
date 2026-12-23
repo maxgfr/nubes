@@ -91,12 +91,12 @@
 - The token is in `localStorage` only if you choose "stay signed in",
   otherwise in `sessionStorage`. Signing out removes it. Anyone with access to
   your browser profile can read it: revoke it on GitHub if a device is lost.
-- The browser keeps one storage per *origin*, and `maxgfr.github.io` also
-  serves the author's other projects: a page of any of them could read this
-  storage, the token and the keys of encrypted folders included, whatever this
-  page's policy says. None does, but a flaw in one of them would reach nubes.
-  Do not "stay signed in" if that matters to you (the token then stays in the
-  tab), use one existing repository with a token limited to it, or the CLI.
+- The browser keeps one storage per *origin*. `nubes.maxgfr.fr` serves nubes
+  alone. The old address, `maxgfr.github.io`, is shared with the author's
+  other projects: a page of any of them could read this storage, the token and
+  the keys of encrypted folders included. `/move.html` copies what was stored
+  there, inside the browser and after you confirm; the old copy stays until
+  you erase the site data of `maxgfr.github.io` in the browser.
 - The page refuses to run inside a frame.
 - Offline copies stay in the browser's storage for this site: the last
   listing, files added offline and text typed in the editor but not saved in
