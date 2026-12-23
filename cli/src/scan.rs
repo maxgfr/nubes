@@ -30,13 +30,13 @@ pub fn mtime_ns(meta: &fs::Metadata) -> u64 {
 }
 
 #[cfg(unix)]
-fn is_exec(meta: &fs::Metadata) -> bool {
+pub fn is_exec(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     meta.permissions().mode() & 0o111 != 0
 }
 
 #[cfg(not(unix))]
-fn is_exec(_: &fs::Metadata) -> bool {
+pub fn is_exec(_: &fs::Metadata) -> bool {
     false
 }
 

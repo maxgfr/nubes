@@ -14,7 +14,7 @@ use nubes_core::{
 use crate::config::{FileState, Folder, State};
 use crate::github::{Change, Poll, RefMoved, RemoteState, SEALED_SUFFIX};
 use crate::pool::{Pool, PoolState};
-use crate::scan::{hash_file, mtime_ns, scan, LocalFile};
+use crate::scan::{hash_file, is_exec, mtime_ns, scan, LocalFile};
 use crate::util;
 
 pub struct Options {
@@ -388,33 +388,43 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
         }
 
         // 2. Local side. What the folder now holds, for the hash cache.
-        let mut known: BTreeMap<String, String> = local
-            .files
-            .iter()
-            .map(|(p, f)| (p.clone(), f.sha.clone()))
-            .collect();
+        let mut known = local.files.clone();
+        let written = |path: &str, sha: &str| -> Result<LocalFile> {
+            let m = fs::symlink_metadata(folder.root.join(path))
+                .with_context(|| format!("reading {path}"))?;
+            Ok(LocalFile {
+                sha: sha.to_string(),
+                size: m.len(),
+                mtime: mtime_ns(&m),
+                executable: is_exec(&m),
+            })
+        };
         let mut writer = Writer { folder, n: 0 };
-        let mut failed = false;
+        // Files changed here during the sync, left for the next one.
+        let mut left: Vec<String> = Vec::new();
+        // Conflict copies sent but not written here: the next sync downloads them.
+        let mut not_here: Vec<String> = Vec::new();
         for a in &p.actions {
             match a {
                 Action::Download { path, sha, .. } => {
-                    if !unchanged_since_scan(&folder.root, path, local.files.get(path)) {
-                        eprintln!("! {path} changed during the sync, left as is (run sync again)");
-                        failed = true;
-                        continue;
-                    }
                     let data = pool.get(&ps, path, sha)?;
                     if nubes_core::git_blob_sha(&data) != *sha {
                         bail!("downloaded {path} does not match its id {sha}");
                     }
+                    // After the download, which takes a while: an edit saved meanwhile is kept.
+                    if !unchanged_since_scan(&folder.root, path, local.files.get(path)) {
+                        eprintln!("! {path} changed during the sync, left as is (run sync again)");
+                        left.push(path.clone());
+                        continue;
+                    }
                     let exec = ps.file(path).is_some_and(|f| f.mode == "100755");
                     writer.write(path, &data, exec)?;
-                    known.insert(path.clone(), sha.clone());
+                    known.insert(path.clone(), written(path, sha)?);
                 }
                 Action::DeleteLocal { path } => {
                     if !unchanged_since_scan(&folder.root, path, local.files.get(path)) {
                         eprintln!("! {path} changed during the sync, not deleted (run sync again)");
-                        failed = true;
+                        left.push(path.clone());
                         continue;
                     }
                     fs::remove_file(folder.root.join(path))
@@ -429,9 +439,15 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
                     remote_sha,
                     ..
                 } => {
+                    let data = pool.get(&ps, path, remote_sha)?;
+                    if nubes_core::git_blob_sha(&data) != *remote_sha {
+                        bail!("downloaded {path} does not match its id {remote_sha}");
+                    }
+                    // After the download, which takes a while: an edit saved meanwhile is kept.
                     if !unchanged_since_scan(&folder.root, path, local.files.get(path)) {
                         eprintln!("! {path} changed during the sync, left as is (run sync again)");
-                        failed = true;
+                        left.push(path.clone());
+                        not_here.push(renamed_to.clone());
                         continue;
                     }
                     let to = folder.root.join(renamed_to);
@@ -440,23 +456,20 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
                     }
                     fs::rename(folder.root.join(path), &to)
                         .with_context(|| format!("renaming {path} to {renamed_to}"))?;
-                    known.insert(renamed_to.clone(), local_sha.clone());
+                    known.insert(renamed_to.clone(), written(renamed_to, local_sha)?);
                     known.remove(path);
-                    let data = pool.get(&ps, path, remote_sha)?;
-                    if nubes_core::git_blob_sha(&data) != *remote_sha {
-                        bail!("downloaded {path} does not match its id {remote_sha}");
-                    }
                     let exec = ps.file(path).is_some_and(|f| f.mode == "100755");
                     writer.write(path, &data, exec)?;
-                    known.insert(path.clone(), remote_sha.clone());
+                    known.insert(path.clone(), written(path, remote_sha)?);
                 }
                 _ => {}
             }
         }
 
         // 3. The new base. A file's mtime is cached only when its content is
-        // known to be the base's, and not if it is so recent that a later write
-        // in the same clock tick could go unnoticed.
+        // known to be the base's (as read or written then, not as it is now: it
+        // may have been edited since), and not if it is so recent that a later
+        // write in the same clock tick could go unnoticed.
         let recent = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -469,24 +482,30 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
                 size: e.size,
                 mtime: 0,
             };
-            if known.get(path) == Some(&e.sha) {
-                if let Ok(m) = fs::metadata(folder.root.join(path)) {
-                    let t = mtime_ns(&m);
-                    if t < recent {
-                        fsx.mtime = t;
-                    }
-                    fsx.size = m.len();
+            if let Some(k) = known.get(path).filter(|k| k.sha == e.sha) {
+                if k.mtime < recent {
+                    fsx.mtime = k.mtime;
                 }
+                fsx.size = k.size;
             }
             files.insert(path.clone(), fsx);
         }
-        if failed {
-            // Keep the old base for the files that were left alone.
-            for (path, old) in &state.files {
-                if !unchanged_since_scan(&folder.root, path, local.files.get(path)) {
-                    files.insert(path.clone(), old.clone());
-                }
-            }
+        for path in &not_here {
+            files.remove(path);
+        }
+        // As before this sync for the files left alone: the next one then sees
+        // a change made here (one that did not exist before included).
+        for path in &left {
+            match state.files.get(path) {
+                Some(old) => files.insert(
+                    path.clone(),
+                    FileState {
+                        mtime: 0,
+                        ..old.clone()
+                    },
+                ),
+                None => files.remove(path),
+            };
         }
         let mut next = State {
             files,

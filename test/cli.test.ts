@@ -13,6 +13,7 @@ import {
   realpathSync,
   rmSync,
   truncateSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -604,6 +605,60 @@ describe.skipIf(!has)("nubes CLI", () => {
     for (const cmd of ["pull", "sync"])
       await expect(nubes(a, [cmd])).rejects.toThrow(/nothing was changed/);
     expect(read(a, "x.txt")).toBe("1");
+  });
+
+  test("a file saved while the sync downloads is kept, and the next sync keeps both", async () => {
+    const a = folder();
+    write(a, "a.txt", "one");
+    await nubes(a, ["init", repo]);
+    await nubes(a, ["sync"]);
+    fake.push(repo, { "a.txt": "from the phone", "new.txt": "also from the phone" });
+    const handle = fake.handle;
+    fake.handle = (req) => {
+      if (req.method === "GET" && req.url.includes("/git/blobs/")) {
+        write(a, "a.txt", "typed just now");
+        write(a, "new.txt", "made here just now");
+      }
+      return handle(req);
+    };
+    try {
+      expect(await nubes(a, ["sync"])).toContain("a.txt changed during the sync");
+    } finally {
+      fake.handle = handle;
+    }
+    expect(read(a, "a.txt")).toBe("typed just now");
+    expect(read(a, "new.txt")).toBe("made here just now");
+
+    await nubes(a, ["sync"]);
+    expect(read(a, "a.txt")).toBe("from the phone");
+    expect(read(a, "new.txt")).toBe("also from the phone");
+    const kept = readdirSync(a).filter((f) => f.includes(".conflict-"));
+    expect(kept.map((f) => read(a, f)).sort()).toEqual(["made here just now", "typed just now"]);
+  });
+
+  test("an edit saved during a long sync is not taken for the version just synced", async () => {
+    const a = folder();
+    write(a, "a.txt", "one");
+    await nubes(a, ["init", repo]);
+    await nubes(a, ["sync"]);
+    fake.push(repo, { "b.txt": "from the phone" });
+    const handle = fake.handle;
+    fake.handle = async (req) => {
+      if (req.method === "GET" && req.url.includes("/git/blobs/")) {
+        // Saved a while before the sync ends (its hash cache trusts older times only).
+        write(a, "a.txt", "two");
+        const past = new Date(Date.now() - 60_000);
+        utimesSync(join(a, "a.txt"), past, past);
+      }
+      return handle(req);
+    };
+    try {
+      await nubes(a, ["sync"]);
+    } finally {
+      fake.handle = handle;
+    }
+    await nubes(a, ["sync"]);
+    expect(fake.files(repo)["a.txt"]).toBe("two");
   });
 
   test("push and pull go one way; restore brings back an old version", async () => {
