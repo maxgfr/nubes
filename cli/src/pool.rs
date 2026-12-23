@@ -154,9 +154,19 @@ impl<'a> Pool<'a> {
     /// Reads every member (refusing a repository of the pool's name that
     /// belongs to something else), and their union.
     pub fn state(&self, device: &str, stamp: &str) -> Result<PoolState> {
+        self.read(device, stamp, false)
+    }
+
+    /// The same to look for an older version of a file: what is damaged in the
+    /// current one does not stand in the way (see [`Remote::read`]).
+    pub fn state_for_history(&self) -> Result<PoolState> {
+        self.read("", "", true)
+    }
+
+    fn read(&self, device: &str, stamp: &str, damaged_ok: bool) -> Result<PoolState> {
         let mut members = Vec::with_capacity(self.members.len());
         for m in &self.members {
-            let s = m.state()?;
+            let s = m.read(damaged_ok)?;
             if let Some(p) = &self.auto {
                 if !self.verified.borrow().contains(&m.full) && s.head.is_some() {
                     let meta = m.read_meta(&s)?;

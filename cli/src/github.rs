@@ -834,6 +834,13 @@ impl<'a> Remote<'a> {
     }
 
     pub fn state(&self) -> Result<RemoteState> {
+        self.read(false)
+    }
+
+    /// The branch as it is now. `damaged_ok`: an unreadable manifest counts as
+    /// an empty one, and a file whose id does not open keeps its stored id. To
+    /// look for older versions only, never to compare or to write.
+    pub fn read(&self, damaged_ok: bool) -> Result<RemoteState> {
         let mut s = RemoteState {
             head: self.gh.head(&self.full, &self.branch)?,
             ..Default::default()
@@ -869,7 +876,11 @@ impl<'a> Remote<'a> {
         if s.encrypted {
             self.must_be_encrypted.set(true);
             if let Some(m) = find(MANIFEST_FILE) {
-                s.manifest = self.manifest(&m)?;
+                s.manifest = if damaged_ok {
+                    read_manifest(&self.gh.blob(&self.full, &m)?).unwrap_or_default()
+                } else {
+                    self.manifest(&m)?
+                };
             }
             let same = self.key_blob.replace(s.key_blob.clone()) == s.key_blob;
             if !same {
@@ -921,7 +932,10 @@ impl<'a> Remote<'a> {
                 s.foreign.push(rel.to_string());
                 continue;
             };
-            let plain = self.plain_id(&s.manifest, path, m)?;
+            let plain = match self.plain_id(&s.manifest, path, m) {
+                Err(_) if damaged_ok => None,
+                id => id?,
+            };
             if let Some(plain) = &plain {
                 s.blobs.insert(plain.clone());
                 s.stored.insert(plain.clone(), e.sha.clone());

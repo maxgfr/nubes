@@ -326,7 +326,7 @@ fn run(cli: Cli) -> Result<()> {
             let gh = client(cli.api)?;
             let pool = open(&folder, &gh)?;
             let path = path.as_deref().unwrap_or("").trim_matches('/').to_string();
-            let ps = pool.state(&folder.config.device, "")?;
+            let ps = pool.state_for_history()?;
             // A file present now: the repository that holds it; otherwise all of them.
             let members: Vec<&Remote> = match ps.owner(&path) {
                 Some(i) => vec![&pool.members[i]],
@@ -370,7 +370,7 @@ fn run(cli: Cli) -> Result<()> {
             if !nubes_core::is_safe_path(&path) {
                 bail!("invalid path {path:?}");
             }
-            let ps = pool.state(&folder.config.device, "")?;
+            let ps = pool.state_for_history()?;
             pool.unlock(&ps)?;
             // The commit belongs to one repository: the file's, else any of them.
             let order: Vec<usize> = match ps.owner(&path) {

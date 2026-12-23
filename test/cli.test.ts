@@ -554,6 +554,33 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(await nubes(a, ["ls"])).toContain("2 file(s)");
   });
 
+  test("a damaged entry of the current manifest does not stand in the way of older versions", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const MANIFEST = ".nubes/manifest.json";
+    const a = folder();
+    write(a, "pin.txt", "1234");
+    write(a, "other.txt", "first");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    const healthy = /commit (\w+)/.exec(await nubes(a, ["sync"]))?.[1] as string;
+    write(a, "other.txt", "second");
+    await nubes(a, ["sync"]);
+
+    const manifest = JSON.parse(fake.files(repo)[MANIFEST] as string);
+    manifest.files["pin.txt"].id = manifest.files["other.txt"].id;
+    for (const damaged of [JSON.stringify(manifest), "not JSON"]) {
+      fake.push(repo, { [MANIFEST]: damaged });
+      write(a, "other.txt", "second");
+      expect(await nubes(a, ["log"])).toContain(healthy);
+      expect(await nubes(a, ["restore", "other.txt", "--at", healthy])).toContain("restored");
+      expect(read(a, "other.txt")).toBe("first");
+      expect(await nubes(a, ["restore", "pin.txt", "--at", healthy])).toContain("already has");
+      // The version asked for is still checked, and so is everything before a sync.
+      const at = ["restore", "pin.txt", "--at", "main"];
+      await expect(nubes(a, at)).rejects.toThrow(/altered|invalid manifest/);
+      await expect(nubes(a, ["sync"])).rejects.toThrow(/altered|invalid manifest/);
+    }
+  });
+
   test("watch reacts to file events within seconds, and polls the branch with its ETag", async () => {
     const a = folder();
     write(a, "first.txt", "1");
