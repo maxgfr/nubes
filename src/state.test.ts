@@ -72,7 +72,9 @@ beforeEach(() => {
     sleep: async () => {},
   });
   state.remoteState.value = null;
+  // With the files kept to be sent again: a test never sends those of the one before.
   state.uploads.value = [];
+  state.clearFinishedUploads();
   state.toasts.value = [];
   state.online.value = true;
   state.link.value = LINK;
