@@ -95,8 +95,9 @@
   alone. The old address, `maxgfr.github.io`, is shared with the author's
   other projects: a page of any of them could read this storage, the token and
   the keys of encrypted folders included. `/move.html` copies what was stored
-  there, inside the browser and after you confirm; the old copy stays until
-  you erase the site data of `maxgfr.github.io` in the browser.
+  there, inside the browser and after you confirm, then offers to delete the
+  old copy. Do not clear the site data of `maxgfr.github.io` for that: it
+  would erase what the other projects keep there too.
 - The page refuses to run inside a frame.
 - Offline copies stay in the browser's storage for this site: the last
   listing, files added offline and text typed in the editor but not saved in
