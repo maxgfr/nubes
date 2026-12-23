@@ -601,7 +601,7 @@ export function FolderSync() {
   }, [r]);
   const run = async (ask: boolean) => {
     const l = linked.value;
-    if (!r || !l || status.value) return;
+    if (!r || !l || status.value || (!ask && locked.value)) return;
     try {
       if (!(await hasPermission(l, ask))) {
         if (ask) toast("nubes needs permission to write in that folder", "error");

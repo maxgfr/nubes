@@ -16,7 +16,7 @@ mock.module("../store/idb", () => ({
   },
 }));
 
-const { loadEngineSync } = await import("../engine");
+const { gitBlobSha, loadEngineSync } = await import("../engine");
 const { GitHub } = await import("../github/client");
 const { Pool } = await import("../github/pool");
 const { syncFolder } = await import("./folder");
@@ -105,4 +105,49 @@ describe("folder sync", () => {
     await expect(syncFolder(pool, linked, "laptop")).rejects.toThrow("no longer in the repository");
     expect([...files.keys()]).toEqual(["one.txt"]);
   });
+
+  for (const version of [2, 1])
+    test(`a locked folder is not synced: nothing changes on either side (manifest version ${version})`, async () => {
+      const fake = createFakeGitHub();
+      fake.addRepo("octo/files");
+      const gh = new GitHub("test-token", {
+        api: "https://api.test",
+        fetch: (input, init) => fake.handle(new Request(input, init)),
+        sleep: async () => {},
+      });
+      const target = { full: "octo/files", branch: "main", prefix: "" };
+      const pool = new Pool(gh, null, target);
+      await pool.initEncryption("correct horse battery staple");
+      const files = new Map([
+        ["a.txt", "deleted elsewhere"],
+        ["b.txt", "unchanged"],
+      ]);
+      const linked = {
+        handle: directory(files) as unknown as FileSystemDirectoryHandle,
+        name: "root",
+        base: { head: null, files: {} },
+        lastSync: 0,
+      };
+      await syncFolder(pool, linked, "laptop");
+      await pool.apply(() => [{ path: "a.txt", sha: null }], "elsewhere");
+      if (version === 1) {
+        const manifest = JSON.parse(fake.files("octo/files")[".nubes/manifest.json"] as string);
+        const { size, blobSha } = manifest.files["b.txt"];
+        const plainSha = gitBlobSha(new TextEncoder().encode("unchanged"));
+        const v1 = { version: 1, files: { "b.txt": { plainSha, size, blobSha } } };
+        fake.push("octo/files", { ".nubes/manifest.json": JSON.stringify(v1) });
+      }
+      const before = fake.commitCount("octo/files");
+
+      const reloaded = new Pool(gh, null, target);
+      const base = structuredClone(linked.base);
+      await expect(syncFolder(reloaded, linked, "laptop")).rejects.toThrow("enter its passphrase");
+      expect([...files.keys()]).toEqual(["a.txt", "b.txt"]);
+      expect(linked.base).toEqual(base);
+      expect(fake.commitCount("octo/files")).toBe(before);
+
+      await reloaded.unlock(await reloaded.state(), "correct horse battery staple");
+      await syncFolder(reloaded, linked, "laptop");
+      expect([...files]).toEqual([["b.txt", "unchanged"]]);
+    });
 });

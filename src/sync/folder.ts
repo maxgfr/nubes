@@ -19,6 +19,7 @@ import {
 } from "../engine";
 import { RefMovedError, type TreeChange } from "../github/client";
 import type { Pool, PoolState } from "../github/pool";
+import { LockedError } from "../github/repo";
 import { idbDel, idbGet, idbSet } from "../store/idb";
 
 interface FileState {
@@ -186,6 +187,8 @@ export async function syncFolder(
       await r.ensureMeta(rs);
       rs = await r.state();
     }
+    // The ids of a locked folder say nothing of the local files.
+    if (rs.encrypted && !r.cipher) throw new LockedError();
     let ignoreText = "";
     try {
       ignoreText = await (await readFile(root, ".nubesignore")).text();
