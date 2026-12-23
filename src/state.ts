@@ -20,7 +20,7 @@ import {
 } from "./engine";
 import { GitHub, GitHubError, type TreeChange } from "./github/client";
 import { DEFAULT_MAX_SIZE, Pool } from "./github/pool";
-import type { RemoteState } from "./github/repo";
+import { LockedError, type RemoteState } from "./github/repo";
 import {
   addPending,
   changeDrafts,
@@ -639,6 +639,34 @@ async function ignoreText(s: RemoteState): Promise<string> {
   return (await fetchBlob(f.sha)).text();
 }
 
+/** The names left out of every sync, on state `s` (the built-in ones alone while it is locked). Free it. */
+async function ignoreOf(s: RemoteState | null): Promise<Ignore> {
+  await loadEngine();
+  try {
+    return new Ignore(s ? await ignoreText(s) : "");
+  } catch (err) {
+    if (err instanceof LockedError) return new Ignore();
+    throw err;
+  }
+}
+
+const leftOut = (path: string) =>
+  `nubes leaves files named “${basename(path)}” out of every sync (it is a system file's name, or in .nubesignore): choose another name`;
+
+/** Why no file should be created at `path`, or moved there from `from`: a file left out disappears from the devices. */
+export async function ignoredProblem(path: string, from?: string): Promise<string | null> {
+  const s = remoteState.value;
+  try {
+    // Without a network, the names of .nubesignore may not be known: the built-in ones are.
+    const ignore = await ignoreOf(s).catch(() => new Ignore());
+    const stays = !ignore.isIgnored(path) || (from !== undefined && ignore.isIgnored(from));
+    ignore.free();
+    return stays ? null : leftOut(path);
+  } catch {
+    return null; // The engine did not load: saving checks again.
+  }
+}
+
 // --- Writing -------------------------------------------------------------
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -1068,6 +1096,22 @@ export function moveIntoProblem(paths: string[], dir: string): string | null {
   return moves.length === 0 ? "They are already in that folder." : problemOf(moves);
 }
 
+/** Refuses moves that would take files out of every sync; what is left out already can go anywhere. */
+async function requireSynced(s: RemoteState, changes: TreeChange[]): Promise<TreeChange[]> {
+  const ignore = await ignoreOf(s);
+  try {
+    // `moveChanges` gives each new path, then the old one.
+    for (let i = 0; i < changes.length; i += 2) {
+      const to = (changes[i] as TreeChange).path;
+      const from = (changes[i + 1] as TreeChange).path;
+      if (ignore.isIgnored(to) && !ignore.isIgnored(from)) throw new Error(leftOut(to));
+    }
+  } finally {
+    ignore.free();
+  }
+  return changes;
+}
+
 function problemOf(moves: [string, string][]): string | null {
   const s = remoteState.value;
   if (!s) return null;
@@ -1101,7 +1145,7 @@ function moveChanges(s: RemoteState, from: string, to: string): TreeChange[] {
 export function move(from: string, to: string): Promise<void> {
   return serial("Moving", async () => {
     await commit(
-      (s) => moveChanges(s, from, to),
+      (s) => requireSynced(s, moveChanges(s, from, to)),
       `nubes: move ${from} to ${to} (from ${deviceName()})`,
     );
   }).then(() => undefined);
@@ -1113,7 +1157,7 @@ export function moveInto(paths: string[], dir: string): Promise<void> {
     const moving = into(paths, dir);
     if (moving.length === 0) return;
     await commit(
-      (s) => movesOn(s, moving),
+      (s) => requireSynced(s, movesOn(s, moving)),
       `nubes: move ${moving.length} item${moving.length === 1 ? "" : "s"} to ${dir || "the top folder"} (from ${deviceName()})`,
     );
     toast(
@@ -1155,7 +1199,11 @@ export function saveText(
           maxSize: s.encrypted ? MAX_ENCRYPTED_BLOB : MAX_BLOB,
         });
         const a = p.actions.find((x) => x.path === path);
-        if (!a) return [];
+        if (!a) {
+          // Nothing to do: the repository has this very text, or the engine leaves this name out.
+          if (now[path]?.sha === sha) return [];
+          throw new Error(`Not saved: ${leftOut(path)}. Your text is still here`);
+        }
         if (a.op === "conflict") target = a.renamedTo;
         else if (a.op === "upload") target = path;
         else throw new Error(`${basename(path)} cannot be saved here`);

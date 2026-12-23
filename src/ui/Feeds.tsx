@@ -8,6 +8,7 @@ import {
   describeError,
   downloadFile,
   fetchBlob,
+  ignoredProblem,
   keepText,
   moveInto,
   moveIntoProblem,
@@ -370,7 +371,7 @@ export function NewNote(props: {
     <Modal title="New note" onClose={props.onClose}>
       <form
         class="form"
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
           const name = value.value.trim().replace(/^\/+|\/+$/g, "");
           if (!name) return;
@@ -385,7 +386,7 @@ export function NewNote(props: {
             nameProblem(remoteState.value, path) ??
             (files.some((p) => p.startsWith(`${path}/`))
               ? `A folder is already named ${name} here.`
-              : null);
+              : await ignoredProblem(path));
           if (error.value) return;
           props.onCreate(path);
         }}

@@ -8,6 +8,7 @@ import {
   dismissToast,
   downloadFile,
   fetchBlob,
+  ignoredProblem,
   isActive,
   locked,
   move,
@@ -231,7 +232,7 @@ export function Rename(props: { path: string; onClose: () => void }) {
     const to = value.value.trim().replace(/^\/+|\/+$/g, "");
     if (!to || to === props.path) return props.onClose();
     // Refused here, with what was typed still in the field.
-    error.value = moveProblem(props.path, to);
+    error.value = moveProblem(props.path, to) ?? (await ignoredProblem(to, props.path));
     if (error.value) return;
     props.onClose();
     await move(props.path, to);

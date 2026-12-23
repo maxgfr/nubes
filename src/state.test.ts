@@ -427,6 +427,52 @@ describe("moving", () => {
   });
 });
 
+describe("a name nubes leaves out of every sync", () => {
+  test("is not called saved: the text stays on the device", async () => {
+    await state.refresh(true);
+    await state.keepText(".DS_Store", { baseSha: null, text: "a note" });
+    expect(await state.saveText(".DS_Store", null, "a note")).toBeNull();
+    expect(fake.files("octo/files")[".DS_Store"]).toBeUndefined();
+    expect(state.toasts.value.map((t) => t.tone)).toEqual(["error"]);
+    expect(state.toasts.value[0]?.text).toContain("Not saved");
+    expect((await loadDrafts(LINK)).map((d) => d.text)).toEqual(["a note"]);
+  });
+
+  test("the same text saved again is still called saved", async () => {
+    await state.refresh(true);
+    expect(await state.saveText("keep.txt", null, "K")).toBe("keep.txt");
+    expect(state.toasts.value.map((t) => t.text)).toEqual(["Saved keep.txt"]);
+  });
+
+  test("is refused before the text is written, .nubesignore's names included", async () => {
+    fake.push("octo/files", { ".nubesignore": "*.tmp\n", "old.tmp": "O" });
+    await state.refresh(true);
+    expect(await state.ignoredProblem("docs/.DS_Store")).toContain("choose another name");
+    expect(await state.ignoredProblem("notes.tmp")).toContain("choose another name");
+    expect(await state.ignoredProblem("notes.md")).toBeNull();
+    // Already left out: renaming it changes nothing.
+    expect(await state.ignoredProblem("new.tmp", "old.tmp")).toBeNull();
+  });
+
+  test("a file is never moved to it, alone or with its folder", async () => {
+    fake.push("octo/files", {
+      ".nubesignore": "cache/\n",
+      "docs/a.txt": "A",
+      "docs/.DS_Store": "x",
+    });
+    await state.refresh(true);
+    await state.move("keep.txt", "Thumbs.db");
+    await state.move("docs", "cache");
+    await state.moveInto(["keep.txt"], "cache");
+    expect(fake.files("octo/files")["keep.txt"]).toBe("K");
+    expect(fake.files("octo/files")["docs/a.txt"]).toBe("A");
+    expect(state.toasts.value.filter((t) => t.tone === "error")).toHaveLength(3);
+    // What was left out already does not keep its folder from moving.
+    await state.move("docs", "papers");
+    expect(fake.files("octo/files")["papers/a.txt"]).toBe("A");
+  });
+});
+
 describe("opening another folder", () => {
   const OTHER = { repo: "octo/other", branch: "main", prefix: "" };
   beforeEach(() => {
