@@ -10,10 +10,13 @@
   it can then read, write and administer every repository of your account,
   deleting them included (nubes never does). Treat it like a password.
   nubes only creates private repositories named `<name>-<n>` and only writes
-  to those whose `.nubes/meta.json` says they belong to that name. To keep a
-  token to one repository, use one existing repository instead (`nubes init
-  owner/repo`): a fine-grained token limited to it with *Contents: Read and
-  write* can read and write that repository's contents and nothing else.
+  to those whose `.nubes/meta.json` says they belong to that name; a public
+  one of that name is refused, as is one whose visibility GitHub does not
+  tell. (An existing repository you pick yourself is yours to keep private.)
+  To keep a token to one repository, use one existing repository instead
+  (`nubes init owner/repo`): a fine-grained token limited to it with
+  *Contents: Read and write* can read and write that repository's contents
+  and nothing else.
 - **Plain folders are not encrypted.** Keep the repository private: anyone
   with access to it, and GitHub itself, can read the files.
 - **Encrypted folders** (`nubes init owner/repo --encrypt`, or "Encrypt the

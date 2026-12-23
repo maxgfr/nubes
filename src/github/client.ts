@@ -53,6 +53,7 @@ export interface CommitInfo {
 export interface RepoInfo {
   fullName: string;
   defaultBranch: string;
+  /** Only when GitHub says so: false when the answer does not tell. */
   private: boolean;
   canPush: boolean;
   /** As GitHub reports it (recomputed with a delay after pushes), in bytes. */
@@ -420,7 +421,7 @@ function repoInfo(j: Json): RepoInfo {
   return {
     fullName: String(j.full_name),
     defaultBranch: String(j.default_branch ?? "main"),
-    private: Boolean(j.private),
+    private: j.private === true,
     canPush: perms.push ?? true,
     size: Number(j.size ?? 0) * 1024,
   };

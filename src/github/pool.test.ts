@@ -187,6 +187,64 @@ describe("pool", () => {
     }
   });
 
+  test("a public repository of that name is refused before anything is sent, empty or not", async () => {
+    for (const files of [
+      null,
+      { ".nubes/meta.json": JSON.stringify({ format: "nubes", version: 3, pool: "box" }) },
+    ]) {
+      const { fake, pool } = setup();
+      fake.addRepo("octo/box-1", { private: false });
+      if (files) fake.push("octo/box-1", files);
+      await expect(write(pool(), { "a.txt": "SECRET" })).rejects.toThrow(
+        "octo/box-1 is not a private repository",
+      );
+      await expect(pool().initEncryption(PASS)).rejects.toThrow("not a private repository");
+      expect(fake.blobs("octo/box-1").join("\n")).not.toContain("SECRET");
+      expect(fake.log.filter((r) => !r.startsWith("GET "))).toEqual([]);
+    }
+  });
+
+  test("a public repository that would take over from a full one is refused", async () => {
+    const { fake, pool } = setup();
+    const p = pool();
+    await write(p, { "a.txt": "A" });
+    fake.setSize("octo/box-1", 2 * 1024 ** 3);
+    // Not there when the page looked, there when nubes creates it.
+    const handle = fake.handle;
+    fake.handle = async (req) => {
+      if (req.method === "POST" && new URL(req.url).pathname === "/user/repos")
+        fake.addRepo("octo/box-2", { private: false });
+      return handle(req);
+    };
+    await expect(write(p, { "b.txt": "SECRET" })).rejects.toThrow(
+      "octo/box-2 is not a private repository",
+    );
+    expect(fake.blobs("octo/box-2")).toEqual([]);
+  });
+
+  test("a repository whose visibility GitHub does not tell is refused", async () => {
+    const { fake, pool } = setup();
+    fake.addRepo("octo/box-1");
+    const handle = fake.handle;
+    fake.handle = async (req) => {
+      const res = await handle(req);
+      if (new URL(req.url).pathname !== "/repos/octo/box-1") return res;
+      const { private: _p, ...info } = (await res.json()) as Record<string, unknown>;
+      return new Response(JSON.stringify(info));
+    };
+    await expect(write(pool(), { "a.txt": "SECRET" })).rejects.toThrow("not a private repository");
+    expect(fake.blobs("octo/box-1")).toEqual([]);
+  });
+
+  test("a repository made public while the page is open takes no new file", async () => {
+    const { fake, pool } = setup();
+    const p = pool();
+    await write(p, { "a.txt": "A" });
+    fake.setPrivate("octo/box-1", false);
+    await expect(write(p, { "b.txt": "SECRET" })).rejects.toThrow("not a private repository");
+    expect(fake.blobs("octo/box-1").join("\n")).not.toContain("SECRET");
+  });
+
   test("a repository of that name that is not a nubes pool is refused", async () => {
     const fake = createFakeGitHub();
     fake.addRepo("octo/box-1");

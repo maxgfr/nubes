@@ -30,6 +30,7 @@ import {
   type GitHub,
   GitHubError,
   RefMovedError,
+  type RepoInfo,
   type TreeChange,
 } from "./client";
 import {
@@ -72,6 +73,17 @@ export interface PoolState extends RemoteState {
 export interface MemberSize {
   repo: string;
   size: number;
+}
+
+/**
+ * A pool only uses private repositories. Anyone can read a public one of the
+ * right name, whoever made it: refused, as when GitHub does not say.
+ */
+function requirePrivate(full: string, info: RepoInfo): void {
+  if (!info.private)
+    throw new Error(
+      `${full} is not a private repository: anyone could read the files sent there, so nubes does not use it. Make it private on GitHub, or choose another name.`,
+    );
 }
 
 const snapshot = (s: RemoteState): Snapshot =>
@@ -163,14 +175,16 @@ export class Pool {
     return r;
   }
 
-  /** Adds the members that exist after the known ones; whether there were any. */
+  /** Adds the members that exist after the known ones; whether there were any. Refuses a public one. */
   async discover(): Promise<boolean> {
     const spec = this.spec;
     if (!spec) return false;
     let found = false;
     for (;;) {
-      const info = await this.gh.repoInfo(`${spec.owner}/${spec.name}-${this.members.length + 1}`);
+      const full = `${spec.owner}/${spec.name}-${this.members.length + 1}`;
+      const info = await this.gh.repoInfo(full);
       if (!info) return found;
+      requirePrivate(full, info);
       this.#add(info.defaultBranch);
       found = true;
     }
@@ -186,6 +200,7 @@ export class Pool {
     // Null: another device created it meanwhile (`state` checks it is ours).
     const info = made ?? (await this.gh.repoInfo(full));
     if (!info) throw new Error(`${full} exists but cannot be read`);
+    requirePrivate(full, info);
     if (made) this.#verified.add(full);
     const r = this.#add(info.defaultBranch);
     if (made) {
@@ -404,7 +419,14 @@ export class Pool {
     )
       return this.#used.bytes.map((b, i) => b + (this.#reserved.get(i + 1) ?? 0));
     const bytes = await Promise.all(
-      this.members.map((m) => this.gh.repoInfo(m.target.full).then((r) => r?.size ?? 0)),
+      this.members.map(async (m) => {
+        const { full } = m.target;
+        const info = await this.gh.repoInfo(full);
+        if (!info) throw new Error(`${full} cannot be read any more: nothing was sent to it.`);
+        // Made public since this page opened it.
+        requirePrivate(full, info);
+        return info.size;
+      }),
     );
     this.#used = { at: Date.now(), bytes };
     this.#reserved.clear();
