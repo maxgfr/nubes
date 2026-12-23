@@ -19,7 +19,7 @@ import {
 } from "../engine";
 import { RefMovedError, type TreeChange } from "../github/client";
 import type { Pool, PoolState } from "../github/pool";
-import { LockedError } from "../github/repo";
+import { LockedError, SEALED_SUFFIX } from "../github/repo";
 import { idbSet } from "../store/idb";
 import { type Base, type DirHandle, type FileState, key, type LinkedFolder, stamp } from "./link";
 
@@ -83,6 +83,26 @@ async function scan(root: DirHandle, base: Base, ignore: Ignore): Promise<Map<st
   return out;
 }
 
+/**
+ * Files that cannot be read look like files that were deleted: refused, or
+ * the sync would delete them here too.
+ */
+function requireReadable(r: Pool, base: Base, rs: PoolState): void {
+  const lost = r.lost(base.head, rs.head);
+  if (lost.length > 0)
+    throw new Error(
+      `${lost.join(", ")} had files of this folder and is now empty, or cannot be found: nothing was changed on this computer. If that is on purpose, unlink the folder, then link it again.`,
+    );
+  const altered = (rs.foreign ?? [])
+    .filter((p) => p.endsWith(SEALED_SUFFIX))
+    .map((p) => p.slice(0, -SEALED_SUFFIX.length))
+    .find((p) => base.files[p] && !rs.files.has(p));
+  if (altered !== undefined)
+    throw new Error(
+      `${altered} is in the repository, but .nubes/manifest.json does not describe it any more: nothing was changed. Restore that file from the repository's history.`,
+    );
+}
+
 export interface FolderSyncResult {
   plan: Plan;
   committed: boolean;
@@ -103,6 +123,7 @@ export async function syncFolder(
   for (let attempt = 0; attempt < 5; attempt++) {
     progress("Reading the repository");
     let rs: PoolState = await r.state();
+    requireReadable(r, l.base, rs);
     if (!rs.head || !rs.hasMeta) {
       await r.ensureMeta(rs);
       rs = await r.state();

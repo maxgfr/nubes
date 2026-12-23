@@ -44,6 +44,8 @@ export interface FakeGitHub {
   noAdmin: Set<string>;
   /** Size to report for a repository, in bytes, instead of its real one. */
   setSize(full: string, bytes: number): void;
+  /** Deletes a repository, or takes it from the token: GitHub answers 404 to both. */
+  removeRepo(full: string): void;
   /** Makes a repository private or public, as its owner does on GitHub. */
   setPrivate(full: string, isPrivate: boolean): void;
   /** Whether a repository exists. */
@@ -561,6 +563,9 @@ export function createFakeGitHub(opts: { login?: string; tokens?: string[] } = {
     },
     setSize(full, bytes) {
       sizes.set(full.toLowerCase(), bytes);
+    },
+    removeRepo(full) {
+      repos.delete(full.toLowerCase());
     },
     setPrivate(full, isPrivate) {
       const r = repos.get(full.toLowerCase());

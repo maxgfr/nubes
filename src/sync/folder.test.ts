@@ -48,6 +48,72 @@ function directory(files: Map<string, string>) {
   };
 }
 
+describe("files that cannot be read any more", () => {
+  /** A pool of two repositories, one file in each, synced with a local folder. */
+  async function two(passphrase?: string) {
+    const fake = createFakeGitHub();
+    const gh = new GitHub("test-token", {
+      api: "https://api.test",
+      fetch: (input, init) => fake.handle(new Request(input, init)),
+      sleep: async () => {},
+    });
+    const open = () => new Pool(gh, { owner: "octo", name: "box", maxSize: 1024 ** 3 });
+    const pool = open();
+    if (passphrase) await pool.initEncryption(passphrase);
+    const files = new Map([["one.txt", "one"]]);
+    const linked = {
+      handle: directory(files) as unknown as FileSystemDirectoryHandle,
+      name: "root",
+      base: { head: null, files: {} },
+      lastSync: 0,
+    };
+    await syncFolder(pool, linked, "laptop");
+    fake.setSize("octo/box-1", 2 * 1024 ** 3);
+    files.set("two.txt", "two");
+    await syncFolder(pool, linked, "laptop");
+    expect(fake.hasRepo("octo/box-2")).toBe(true);
+    /** The page was reloaded: it knows nothing but what the folder's link keeps. */
+    const again = async () => {
+      const p = open();
+      p.cipher = pool.cipher;
+      return syncFolder(p, linked, "laptop");
+    };
+    return { fake, files, again };
+  }
+
+  for (const repo of ["octo/box-1", "octo/box-2"]) {
+    test(`are not deleted here when ${repo} is gone, or hidden from the token`, async () => {
+      const { fake, files, again } = await two();
+      fake.removeRepo(repo);
+      await expect(again()).rejects.toThrow(repo);
+      expect([...files.keys()]).toEqual(["one.txt", "two.txt"]);
+      expect(fake.hasRepo(repo)).toBe(false);
+    });
+
+    test(`nor when ${repo} was emptied, history included`, async () => {
+      const { fake, files, again } = await two();
+      fake.addRepo(repo);
+      await expect(again()).rejects.toThrow(repo);
+      expect([...files.keys()]).toEqual(["one.txt", "two.txt"]);
+      expect(fake.commitCount(repo)).toBe(0);
+    });
+  }
+
+  test("nor when the manifest that describes them was deleted", async () => {
+    const { fake, files, again } = await two("correct horse battery staple");
+    fake.push("octo/box-2", { ".nubes/manifest.json": null });
+    await expect(again()).rejects.toThrow("manifest.json does not describe it");
+    expect([...files.keys()]).toEqual(["one.txt", "two.txt"]);
+  });
+
+  test("a file really deleted elsewhere is still deleted here", async () => {
+    const { fake, files, again } = await two();
+    fake.push("octo/box-2", { "two.txt": null });
+    await again();
+    expect([...files.keys()]).toEqual(["one.txt"]);
+  });
+});
+
 describe("folder sync", () => {
   test("an encrypted pool whose second repository lost its key is refused", async () => {
     const fake = createFakeGitHub();

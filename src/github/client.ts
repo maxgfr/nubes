@@ -233,7 +233,12 @@ export class GitHub {
     }
   }
 
-  /** The commit a branch points to, or null if the branch (or the whole repository) is empty. */
+  /**
+   * The commit a branch points to, or null if there is none (no such branch
+   * yet, or an empty repository). A repository that is gone, or that the
+   * token no longer sees, answers 404 as well: that one throws, or its files
+   * would all look deleted.
+   */
   async head(full: string, branch: string): Promise<string | null> {
     try {
       const r = await this.#json<{ object: { sha: string } }>(
@@ -242,7 +247,9 @@ export class GitHub {
       );
       return r.object.sha;
     } catch (err) {
-      if (err instanceof GitHubError && (err.status === 404 || err.status === 409)) return null;
+      if (err instanceof GitHubError && err.status === 409) return null;
+      if (err instanceof GitHubError && err.status === 404 && (await this.repoInfo(full)))
+        return null;
       throw err;
     }
   }
@@ -266,7 +273,15 @@ export class GitHub {
   }
 
   async #walk(full: string, tree: string, prefix: string): Promise<TreeEntry[]> {
-    const r = await this.#json<{ tree: TreeEntry[] }>("GET", `/repos/${full}/git/trees/${tree}`);
+    const r = await this.#json<{ tree: TreeEntry[]; truncated?: boolean }>(
+      "GET",
+      `/repos/${full}/git/trees/${tree}`,
+    );
+    // The files left out would look deleted.
+    if (r.truncated)
+      throw new Error(
+        `GitHub cannot list all the files of ${prefix || "the top folder"} in ${full}: there are too many in one folder. Nothing was changed.`,
+      );
     const out: TreeEntry[] = [];
     for (const e of r.tree) {
       const path = prefix ? `${prefix}/${e.path}` : e.path;

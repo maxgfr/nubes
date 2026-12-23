@@ -331,10 +331,10 @@ export class Remote {
   /** The parsed `.nubes/meta.json`, if any. */
   async readMeta(state: RemoteState): Promise<Record<string, unknown> | null> {
     if (!state.metaBlob) return null;
+    // A failed read is not a missing file: it is told as such.
+    const data = await this.gh.blob(this.target.full, state.metaBlob);
     try {
-      return JSON.parse(
-        new TextDecoder().decode(await this.gh.blob(this.target.full, state.metaBlob)),
-      );
+      return JSON.parse(new TextDecoder().decode(data));
     } catch {
       return null;
     }

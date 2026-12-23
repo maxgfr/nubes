@@ -2,7 +2,7 @@
  * The offline upload queue: files added without a network stay on the
  * device until the repository has them, whatever goes wrong on the way.
  */
-import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakeGitHub, type FakeGitHub } from "../test/fake-github";
@@ -471,6 +471,54 @@ describe("opening another folder", () => {
     expect(state.link.value).toEqual(OTHER);
     const other = [...(state.remoteState.value?.files.values() ?? [])];
     expect(other.map((f) => f.size)).toEqual(["other".length]);
+  });
+});
+
+/** Cache Storage, in memory: cache name → stored URLs. */
+function fakeCaches() {
+  const all = new Map<string, Map<string, Response>>();
+  const open = async (name: string) => {
+    const c = all.get(name) ?? new Map<string, Response>();
+    all.set(name, c);
+    return {
+      keys: async () => [...c.keys()].map((url) => ({ url })),
+      match: async (url: string) => c.get(url)?.clone(),
+      put: async (url: string, r: Response) => void c.set(url, r),
+      delete: async (r: { url: string }) => c.delete(r.url),
+    };
+  };
+  Object.defineProperty(globalThis, "caches", {
+    configurable: true,
+    value: { open, keys: async () => [...all.keys()], delete: async (n: string) => all.delete(n) },
+  });
+  return all;
+}
+
+describe("a repository emptied, or taken away", () => {
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, "caches");
+    state.pins.value = [];
+  });
+
+  test("the offline copies of its files stay on the device", async () => {
+    const caches = fakeCaches();
+    const copies = () => caches.get("nubes-pins:octo/files#main#")?.size ?? 0;
+    await state.refresh(true);
+    state.pins.value = [""];
+    expect(await state.updatePins()).toBe(true);
+    expect(copies()).toBe(1);
+
+    fake.addRepo("octo/files");
+    await state.refresh();
+    await Bun.sleep(0);
+    expect(state.toasts.value.some((t) => /octo\/files is empty now/.test(t.text))).toBe(true);
+    expect(await state.updatePins()).toBe(false);
+    expect(copies()).toBe(1);
+
+    fake.removeRepo("octo/files");
+    await state.refresh(true);
+    expect(state.checkError.value).toContain("not found");
+    expect(copies()).toBe(1);
   });
 });
 

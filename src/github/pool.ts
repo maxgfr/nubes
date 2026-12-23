@@ -228,6 +228,23 @@ export class Pool {
     return heads.some((h) => h) ? heads.map((h) => h ?? "-").join(" ") : null;
   }
 
+  /**
+   * The repositories that had a commit in `before` and have none, or are not
+   * found, in `now` (heads of this folder, as {@link head} gives them). Their
+   * files are not in the folder any more, which does not mean they were deleted.
+   */
+  lost(before: string | null, now: string | null): string[] {
+    const after = (now ?? "").split(" ");
+    const gone = (h: string | undefined) => !h || h === "-";
+    return (before ?? "")
+      .split(" ")
+      .flatMap((h, i) =>
+        !gone(h) && gone(after[i])
+          ? [this.members[i]?.target.full ?? `${this.spec?.owner}/${this.spec?.name}-${i + 1}`]
+          : [],
+      );
+  }
+
   /** Reads every member and their union (refusing a repository of the pool's name that belongs to something else). */
   state(): Promise<PoolState> {
     const reading: Promise<PoolState> = this.#read().finally(() => {

@@ -319,6 +319,8 @@ export async function signOut(): Promise<void> {
   forgetKeys();
   ciphers.clear();
   keyVersion.value++;
+  whole = null;
+  gone = [];
   const l = link.value;
   if (l) await forgetOffline(l);
   batch(() => {
@@ -432,6 +434,11 @@ interface Reading {
 }
 let refreshing: Reading | null = null;
 
+/** The head of the folder when all of its repositories were last read. */
+let whole: { link: Link; head: string | null } | null = null;
+/** Repositories read before that are empty or not found now: what this device keeps of them stays. */
+let gone: string[] = [];
+
 /**
  * Re-reads the branch. Unless `force`, only one request (the branch head)
  * is spent when nothing changed.
@@ -483,6 +490,14 @@ async function read(
     }
     const s = await r.state();
     if (!current()) return;
+    const before = seen && whole?.link === l ? whole.head : (seen?.head ?? null);
+    gone = r.lost(before, s.head);
+    if (l) whole = { link: l, head: gone.length > 0 ? before : s.head };
+    if (gone.length > 0)
+      toast(
+        `${gone.join(", ")} is empty now, or cannot be found: the files it held are not listed. What this device keeps offline stays.`,
+        "error",
+      );
     batch(() => {
       remoteState.value = s;
       lastChecked.value = Date.now();
@@ -494,7 +509,7 @@ async function read(
         l.encrypted = true;
         saveLink(l);
       }
-      void saveSnapshot(l, s);
+      if (gone.length === 0) void saveSnapshot(l, s);
     }
     void updatePins();
     if (pendingCount.value > 0) void flushPending();
@@ -930,6 +945,7 @@ export async function updatePins(): Promise<boolean> {
         await clearPinCache(l);
         continue;
       }
+      if (gone.length > 0) return false;
       await syncPinCache(
         l,
         wanted,

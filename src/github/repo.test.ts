@@ -49,6 +49,35 @@ describe("Remote", () => {
     expect(Object.keys(fake.files("octo/files"))).toEqual([META_PATH]);
   });
 
+  test("a repository that is gone, or hidden from the token, is not an empty one", async () => {
+    const { fake, gh } = setup();
+    fake.push("octo/files", { "a.txt": "A" });
+    expect(await gh.head("octo/files", "not-there-yet")).toBeNull();
+    fake.removeRepo("octo/files");
+    await expect(gh.head("octo/files", "main")).rejects.toMatchObject({ status: 404 });
+  });
+
+  test("a listing GitHub cuts short is refused, never taken for the whole folder", async () => {
+    const { fake, gh } = setup();
+    fake.push("octo/files", { "a.txt": "A", "docs/b.txt": "B" });
+    const tree = await gh.commitTree("octo/files", (await gh.head("octo/files", "main")) ?? "");
+    const handle = fake.handle;
+    // Cut short with every file at once, then in each folder too.
+    let cut = (url: URL) => url.searchParams.has("recursive");
+    fake.handle = async (req) => {
+      const res = await handle(req);
+      const url = new URL(req.url);
+      if (!url.pathname.includes("/git/trees/") || !cut(url)) return res;
+      const all = (await res.json()) as { tree: unknown[] };
+      return new Response(JSON.stringify({ tree: all.tree.slice(0, 1), truncated: true }));
+    };
+    const files = async () =>
+      (await gh.tree("octo/files", tree)).filter((e) => e.type === "blob").map((e) => e.path);
+    expect((await files()).sort()).toEqual(["a.txt", "docs/b.txt"]);
+    cut = () => true;
+    await expect(files()).rejects.toThrow("too many in one folder");
+  });
+
   test("apply uploads and deletes in one commit", async () => {
     const { fake, gh, remote } = setup();
     const a = await remote.apply(async () => {
