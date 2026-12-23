@@ -476,7 +476,7 @@ export class Remote {
   /** The plain content whose id is `sha`. */
   async get(sha: string): Promise<Uint8Array> {
     const { full } = this.target;
-    if (!this.encrypted) return this.gh.blob(full, sha);
+    if (!this.encrypted && !this.mustBeEncrypted) return this.gh.blob(full, sha);
     const cipher = this.#cipher();
     const entries = this.#opaque.get(sha);
     // Listed before the key was known: this is where their ids are checked.

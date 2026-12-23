@@ -129,6 +129,33 @@ describe("pool", () => {
     expect(text(await other.get(s.files.get("secret.txt")?.sha as string))).toBe("one");
   });
 
+  test("the plain id of an encrypted file is never sent, even before the folder was read", async () => {
+    const { fake, gh, pool } = setup();
+    fake.addRepo("octo/files");
+    const target = { full: "octo/files", branch: "main", prefix: "" };
+    for (const make of [pool, () => new Pool(gh, null, target)]) {
+      const p = make();
+      const key = await p.initEncryption(PASS);
+      await write(p, { "pin.txt": "1234" });
+      const sha = gitBlobSha(bytes("1234"));
+
+      // Reloaded with a kept listing: thumbnails ask before, or while, the folder is read.
+      const reloaded = make();
+      reloaded.cipher = key;
+      const asked = Promise.all([reloaded.get(sha), reloaded.get(sha)]);
+      for (const b of await asked) expect(text(b)).toBe("1234");
+      const locked = make();
+      await expect(locked.get(sha)).rejects.toThrow("enter its passphrase");
+      const offline = make();
+      fake.tokens.delete("test-token");
+      await expect(offline.get(sha)).rejects.toThrow();
+      fake.tokens.add("test-token");
+      offline.cipher = key;
+      expect(text(await offline.get(sha))).toBe("1234");
+      expect(fake.log.filter((l) => l.includes(sha))).toEqual([]);
+    }
+  });
+
   test("a repository of that name that is not a nubes pool is refused", async () => {
     const fake = createFakeGitHub();
     fake.addRepo("octo/box-1");

@@ -92,6 +92,8 @@ export class Pool {
   /** Bytes uploaded since `#used` was read, by member index. */
   readonly #reserved = new Map<number, number>();
   #last: PoolState | null = null;
+  /** The read in progress, if any. */
+  #reading: Promise<PoolState> | null = null;
   #mustBeEncrypted = false;
 
   /** One repository (`target`), or a pool (`spec`). */
@@ -212,7 +214,15 @@ export class Pool {
   }
 
   /** Reads every member and their union (refusing a repository of the pool's name that belongs to something else). */
-  async state(): Promise<PoolState> {
+  state(): Promise<PoolState> {
+    const reading: Promise<PoolState> = this.#read().finally(() => {
+      if (this.#reading === reading) this.#reading = null;
+    });
+    this.#reading = reading;
+    return reading;
+  }
+
+  async #read(): Promise<PoolState> {
     await this.discover();
     const spec = this.spec;
     const members = await Promise.all(this.members.map((m) => m.state()));
@@ -480,6 +490,9 @@ export class Pool {
 
   /** The plain content whose id is `sha`, from the member that has it. */
   async get(sha: string): Promise<Uint8Array> {
+    // Not before the repositories say whether they are encrypted: asking for
+    // `sha` (a listing kept from another visit gives it) would tell it to GitHub.
+    if (!this.#last) await (this.#reading ?? this.state());
     const i = this.#where.get(sha);
     if (i) return this.#member(i).get(sha);
     let last: unknown = new Error(`No content for ${sha}`);
