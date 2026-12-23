@@ -384,6 +384,7 @@ export function Explorer() {
     dragging.value = false;
     // Reading a big folder takes a while: it goes where it was dropped, not where the view is by then.
     const dir = cwd.value;
+    const to = link.value;
     const unread: string[] = [];
     const files = await filesFromDrop(e.dataTransfer, unread);
     if (unread.length > 0)
@@ -391,7 +392,7 @@ export function Explorer() {
         `Not added, this browser could not read: ${unread.slice(0, 3).join(", ")}${unread.length > 3 ? ` and ${unread.length - 3} more` : ""}`,
         "error",
       );
-    if (files.length) void upload(files, dir);
+    if (files.length) void upload(files, dir, to);
   };
 
   const s = remoteState.value;

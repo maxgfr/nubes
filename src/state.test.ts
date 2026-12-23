@@ -443,6 +443,16 @@ describe("opening another folder", () => {
     expect(state.sending.value).toBe(false);
   });
 
+  test("files dropped on the first one, read once the second is open, are not sent to it", async () => {
+    await state.refresh(true);
+    const to = state.link.value;
+    await state.chooseRepo(OTHER);
+    await state.upload([picked("secret.txt", "S")], "", to);
+    expect(fake.files("octo/other")).toEqual({ "keep.txt": "other" });
+    expect(state.uploads.value).toEqual([]);
+    expect(state.toasts.value.some((t) => /were not added/.test(t.text))).toBe(true);
+  });
+
   test("the files waiting for the first one are not sent to it", async () => {
     await queue({ "waiting.txt": "W" });
     await Promise.all([state.flushPending(), state.chooseRepo(OTHER)]);

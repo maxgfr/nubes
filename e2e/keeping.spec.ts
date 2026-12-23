@@ -1,6 +1,6 @@
 /** What a person typed, chose or sent is not lost, and what did not happen is said. */
 import type { Page, Route } from "@playwright/test";
-import { expect, signIn, test } from "./fixtures";
+import { expect, signIn, test, useExisting } from "./fixtures";
 
 const upload = "input[type=file]:not([webkitdirectory]):not([capture])";
 const file = (name: string, text: string) => ({
@@ -101,12 +101,8 @@ test("in a big drop, what failed is on top and can be sent again", async ({ page
   await expect(page.locator(".uploads").getByRole("button", { name: "Try again" })).toBeVisible();
 });
 
-test("a drop goes to the folder it was dropped in, even when reading it takes a while", async ({
-  page,
-  gh,
-}) => {
-  gh.push("octo/files", { "docs/a.txt": "A" });
-  await signIn(page);
+/** Drops "dropped.txt" on the page, whose reading only ends when the returned function is called. */
+async function slowDrop(page: Page): Promise<() => Promise<void>> {
   await page.evaluate(() => {
     const w = window as unknown as { release: () => void };
     const entry = {
@@ -128,11 +124,36 @@ test("a drop goes to the folder it was dropped in, even when reading it takes a 
     });
     document.querySelector(".explorer")?.dispatchEvent(e);
   });
+  return () => page.evaluate(() => (window as unknown as { release: () => void }).release());
+}
+
+test("a drop goes to the folder it was dropped in, even when reading it takes a while", async ({
+  page,
+  gh,
+}) => {
+  gh.push("octo/files", { "docs/a.txt": "A" });
+  await signIn(page);
+  const release = await slowDrop(page);
   await page.locator(".row-main", { hasText: "docs" }).click();
   await expect(page.locator(".row-main", { hasText: "a.txt" })).toBeVisible();
-  await page.evaluate(() => (window as unknown as { release: () => void }).release());
+  await release();
   await expect.poll(() => gh.files("octo/files")["dropped.txt"]).toBe("here");
   expect(gh.files("octo/files")["docs/dropped.txt"]).toBeUndefined();
+});
+
+test("a drop never reaches another repository opened while it is read", async ({ page, gh }) => {
+  gh.addRepo("octo/other");
+  await signIn(page);
+  const release = await slowDrop(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Use another repository" }).click();
+  await useExisting(page);
+  await page.getByRole("button", { name: /octo\/other/ }).click();
+  await expect(page.getByText("Nothing here yet")).toBeVisible();
+  await release();
+  await expect(page.getByText("the files were not added")).toBeVisible();
+  expect(gh.commitCount("octo/other")).toBe(0);
+  expect(gh.files("octo/files")["dropped.txt"]).toBeUndefined();
 });
 
 test("a refused new name is told in the dialog, with what was typed still there", async ({

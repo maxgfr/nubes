@@ -711,9 +711,14 @@ function showWaiting(items: Picked[]): void {
 /**
  * Uploads files into `dir` as a single commit. Unchanged files and blobs
  * the repository already has are not sent again. Without a network, the
- * files are kept on this device and sent when it comes back.
+ * files are kept on this device and sent when it comes back. `to`: the folder
+ * they were chosen for; they never go to another one opened meanwhile.
  */
-export function upload(picked: PickedFile[], dir = cwd.value): Promise<void> {
+export function upload(picked: PickedFile[], dir = cwd.value, to = link.value): Promise<void> {
+  if (link.value !== to) {
+    toast("Another folder was opened meanwhile: the files were not added.", "error");
+    return Promise.resolve();
+  }
   return uploadNow(picked, dir, false).then(() => undefined);
 }
 
