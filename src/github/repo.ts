@@ -83,7 +83,7 @@ export const MANIFEST_FILE = ".nubes/manifest.json";
  * the plain ids in clear, so anyone who reads the repository can check a
  * guess of a file's content.
  */
-const MANIFEST_VERSION = 2;
+export const MANIFEST_VERSION = 2;
 /** An encrypted folder of format version 2 (age), no longer read. */
 const LEGACY_KEY_FILE = ".nubes/key.age";
 /** Suffix of each file of an encrypted folder: a pqbox sealed box. */
@@ -202,22 +202,13 @@ export class Remote {
     return !!this.#key();
   }
 
-  /**
-   * Uses `c`, taken from the folder's key file, if it opens what is stored
-   * here: the key file of another folder can be there in its place, with the
-   * same passphrase.
-   */
+  readonly #blob = (sha: string) => this.gh.blob(this.target.full, sha);
+
+  /** Uses `c`, taken from the folder's key file, if it opens what is stored here. */
   async useKey(c: Cipher, state: RemoteState): Promise<void> {
-    const { opens } = await import("../crypto");
-    const { full } = this.target;
-    const { files, keyBlob = null } = state;
-    const manifest = state.manifest ?? { version: MANIFEST_VERSION, files: {} };
-    const blob = (sha: string) => this.gh.blob(full, sha);
-    if (!(await opens(c, { manifest, stored: (p) => files.has(p), blob })))
-      throw new Error(
-        `The key in .nubes/key.json opens nothing in this folder of ${full}: nothing was sent. Restore .nubes/key.json, or .nubes/manifest.json, from the repository's history.`,
-      );
-    this.#keyBlob = keyBlob;
+    const { requireOpens } = await import("../crypto");
+    await requireOpens(c, state, this.target.full, this.#blob);
+    this.#keyBlob = state.keyBlob ?? null;
     this.#proved = this.cipher = c;
   }
 
@@ -232,10 +223,7 @@ export class Remote {
     const entries = (await this.gh.tree(full, tree)).filter((e) => e.type === "blob");
     const find = (p: string) => entries.find((e) => e.path === strip + p)?.sha ?? null;
     const keyBlob = find(KEY_FILE);
-    if (!keyBlob && find(LEGACY_KEY_FILE))
-      throw new Error(
-        "This folder was encrypted with age by an older nubes, which is no longer supported: create a new encrypted folder and copy the files there.",
-      );
+    if (!keyBlob && find(LEGACY_KEY_FILE)) (await import("../crypto")).refuseAge();
     // The manifest is only written next to a key file: it was deleted.
     if (!keyBlob && find(MANIFEST_FILE)) throw new NoLongerEncryptedError(full);
     const encrypted = keyBlob !== null;
@@ -256,7 +244,7 @@ export class Remote {
       const folder = {
         manifest,
         stored: (p: string, e: Sealed) => at.has(`${strip}${p}${SEALED_SUFFIX}:${e.blobSha}`),
-        blob: (sha: string) => this.gh.blob(full, sha),
+        blob: this.#blob,
       };
       if (await isKeyOf(c, folder, find(META_PATH))) this.#proved = c;
     }
@@ -443,14 +431,14 @@ export class Remote {
 
   /**
    * Rewrites an `outdated` manifest in the current version. If someone else
-   * commits first, or the token may only read, a later change does it.
+   * commits first, or GitHub refuses (a token that may only read), a later
+   * change does it.
    */
   async upgradeManifest(state: RemoteState): Promise<void> {
     try {
       await this.commit([], "nubes: seal the content ids of the manifest", state);
     } catch (err) {
-      const readOnly = err instanceof GitHubError && (err.status === 403 || err.status === 404);
-      if (!readOnly && !(err instanceof RefMovedError)) throw err;
+      if (!(err instanceof GitHubError || err instanceof RefMovedError)) throw err;
     }
   }
 
@@ -512,39 +500,18 @@ export class Remote {
    */
   async commit(changes: TreeChange[], message: string, state: RemoteState): Promise<string> {
     this.#refuseClear(state);
-    const { full } = this.target;
-    let out: TreeChange[];
+    let out = changes;
     if (state.encrypted) {
-      const files = { ...state.manifest?.files };
-      const key = this.#key(state.keyBlob);
-      out = [];
-      for (const c of changes) {
-        const path = `${this.full(c.path)}${SEALED_SUFFIX}`;
-        if (c.sha === null) {
-          delete files[c.path];
-          out.push({ path, sha: null });
-          continue;
-        }
-        const k = this.#known.get(c.sha);
-        if (!k) {
-          if (this.#opaque.has(c.sha)) throw new LockedError();
-          throw new Error(`${c.path} was not uploaded`);
-        }
-        if (!key && state.stored?.get(c.sha) !== k.blob) throw new LockedError();
-        files[c.path] = { plainSha: c.sha, size: k.size, blobSha: k.blob };
-        out.push({ path, sha: k.blob, ...(c.mode ? { mode: c.mode } : {}) });
-      }
-      const { writeManifest } = await import("../crypto");
-      const version = (!key && state.manifest?.version) || MANIFEST_VERSION;
-      const text = writeManifest({ version, files }, () => this.#cipher(state.keyBlob));
-      out.push({
-        path: this.full(MANIFEST_FILE),
-        sha: await this.gh.createBlob(full, enc.encode(text)),
-      });
-    } else {
-      out = changes.map((c) => ({ ...c, path: this.full(c.path) }));
+      const { sealChanges } = await import("../crypto");
+      const s = sealChanges(changes, state, this.#known, this.#key(state.keyBlob));
+      const sha = await this.gh.createBlob(this.target.full, enc.encode(s.manifest));
+      out = [...s.changes, { path: MANIFEST_FILE, sha }];
     }
-    return this.#write(out, message, state);
+    return this.#write(
+      out.map((c) => ({ ...c, path: this.full(c.path) })),
+      message,
+      state,
+    );
   }
 
   /** Commits `out` (repository paths, stored ids) on `state`. */

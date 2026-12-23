@@ -9,7 +9,15 @@
  * folder.
  */
 import { gitBlobSha, loadEngine } from "./engine";
-import type { Manifest, Sealed } from "./github/repo";
+import type { TreeChange } from "./github/client";
+import {
+  LockedError,
+  MANIFEST_VERSION,
+  type Manifest,
+  type RemoteState,
+  SEALED_SUFFIX,
+  type Sealed,
+} from "./github/repo";
 
 /** What encrypts and decrypts a folder's files. */
 export interface Cipher {
@@ -238,6 +246,30 @@ export async function opens(c: Cipher, folder: Contents): Promise<boolean> {
 }
 
 /**
+ * Fails unless `c`, taken from the key file of the folder in `full`, opens
+ * what `state` shows there: the key file of another folder can be in its
+ * place, with the same passphrase.
+ */
+export async function requireOpens(
+  c: Cipher,
+  { files, manifest = { version: MANIFEST_VERSION, files: {} } }: RemoteState,
+  full: string,
+  blob: Contents["blob"],
+): Promise<void> {
+  if (!(await opens(c, { manifest, stored: (p) => files.has(p), blob })))
+    throw new Error(
+      `The key in .nubes/key.json opens nothing in this folder of ${full}: nothing was sent. Restore .nubes/key.json, or .nubes/manifest.json, from the repository's history.`,
+    );
+}
+
+/** A folder of format version 2 is no longer read. */
+export function refuseAge(): never {
+  throw new Error(
+    "This folder was encrypted with age by an older nubes, which is no longer supported: create a new encrypted folder and copy the files there.",
+  );
+}
+
+/**
  * Whether `c`, a key this device kept, is the key of this folder: another one
  * may have been made since in its place. Version 2 proves it: only that key
  * opens its ids. Version 1, or a folder without files, does not: the public
@@ -278,15 +310,46 @@ export function readManifest(data: Uint8Array): Manifest {
   return { version: m.version, files };
 }
 
-/** The text of `manifest.json`; `cipher` is only asked for when an id has to be sealed. */
-export function writeManifest({ version, files }: Manifest, cipher: () => Cipher): string {
+/**
+ * What stores `changes` (nubes paths, plain ids; `known` says where their
+ * content is) on `state`: the changes to the encrypted files, and the text of
+ * the manifest that goes with them, in the current version. Without the key,
+ * only what needs none, and the manifest keeps its version.
+ */
+export function sealChanges(
+  changes: TreeChange[],
+  state: RemoteState,
+  known: ReadonlyMap<string, { blob: string; size: number }>,
+  key: Cipher | null,
+): { changes: TreeChange[]; manifest: string } {
+  const files = { ...state.manifest?.files };
+  const out = changes.map((c) => {
+    const path = `${c.path}${SEALED_SUFFIX}`;
+    if (c.sha === null) {
+      delete files[c.path];
+      return { path, sha: null };
+    }
+    const k = known.get(c.sha);
+    if (!key && (!k || state.stored?.get(c.sha) !== k.blob)) throw new LockedError();
+    if (!k) throw new Error(`${c.path} was not uploaded`);
+    files[c.path] = { plainSha: c.sha, size: k.size, blobSha: k.blob };
+    return { ...c, path, sha: k.blob };
+  });
+  const version = (!key && state.manifest?.version) || MANIFEST_VERSION;
+  return { changes: out, manifest: writeManifest({ version, files }, key) };
+}
+
+/** The text of `manifest.json`; `cipher` is only needed when an id has to be sealed. */
+function writeManifest({ version, files }: Manifest, cipher: Cipher | null): string {
   const sorted: Record<string, Sealed> = {};
   for (const p of Object.keys(files).sort()) {
     const { plainSha = "", id, size, blobSha } = files[p] as Sealed;
-    sorted[p] =
-      version === 1
-        ? { plainSha, size, blobSha }
-        : { id: id ?? cipher().sealId(plainSha, blobSha, p), size, blobSha };
+    if (version === 1) sorted[p] = { plainSha, size, blobSha };
+    else {
+      const sealed = id ?? cipher?.sealId(plainSha, blobSha, p);
+      if (!sealed) throw new LockedError();
+      sorted[p] = { id: sealed, size, blobSha };
+    }
   }
   return `${JSON.stringify({ version, files: sorted }, null, 2)}\n`;
 }
