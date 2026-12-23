@@ -94,6 +94,25 @@ export interface UploadItem {
 const SETTLED = new Set<UploadStatus>(["done", "unchanged", "skipped", "pending", "error"]);
 export const isActive = (u: UploadItem) => !SETTLED.has(u.status);
 
+const filesOf = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
+
+/** What became of these uploads, in a line: "saved" is only said of files the repository has. */
+export function uploadSummary(list: Pick<UploadItem, "status">[]): string {
+  const count = (...of: UploadStatus[]) => list.filter((u) => of.includes(u.status)).length;
+  const active = list.filter((u) => !SETTLED.has(u.status)).length;
+  if (active > 0) return `Uploading ${list.length - active}/${list.length}`;
+  const failed = count("error");
+  const waiting = count("pending");
+  const skipped = count("skipped");
+  const left = skipped > 0 ? `${filesOf(skipped)} skipped` : "";
+  const then = left && `, ${left}`;
+  if (failed > 0) return `${failed} upload${failed === 1 ? "" : "s"} failed${then}`;
+  if (waiting > 0) return `Offline: ${filesOf(waiting)} will be sent when back online${then}`;
+  if (!left) return "All uploads saved";
+  const saved = count("done", "unchanged");
+  return saved > 0 ? `${filesOf(saved)} saved${then}` : `Nothing uploaded: ${left}`;
+}
+
 export interface Toast {
   id: number;
   text: string;

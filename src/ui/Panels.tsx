@@ -21,6 +21,7 @@ import {
   saveBlob,
   toast,
   toasts,
+  uploadSummary,
   uploads,
 } from "../state";
 import { deviceName } from "../store/settings";
@@ -363,22 +364,12 @@ export function UploadPanel() {
   if (list.length === 0) return null;
   const active = list.filter(isActive);
   const errors = list.filter((u) => u.status === "error");
-  const failed = errors.length;
   // What failed comes first: among a thousand rows, it would never be seen.
   const rows = [...errors.slice(0, 200), ...list.filter((u) => u.status !== "error").slice(-200)];
-  const waiting = list.filter((u) => u.status === "pending").length;
   return (
     <section class="uploads card" aria-label="Uploads">
       <header>
-        <b role="status">
-          {active.length > 0
-            ? `Uploading ${list.length - active.length}/${list.length}`
-            : failed > 0
-              ? `${failed} upload${failed === 1 ? "" : "s"} failed`
-              : waiting > 0
-                ? `Offline: ${waiting} file${waiting === 1 ? "" : "s"} will be sent when back online`
-                : "All uploads saved"}
-        </b>
+        <b role="status">{uploadSummary(list)}</b>
         {active.length === 0 && (
           <div class="row">
             {errors.some((u) => u.retry) && (

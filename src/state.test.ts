@@ -438,6 +438,21 @@ describe("uploads", () => {
     }
   });
 
+  test("files left out are never counted as saved", async () => {
+    fake.push("octo/files", { ".nubesignore": "*.tmp\n" });
+    await state.refresh(true);
+    await state.upload([picked("a.tmp", "1"), picked("b.tmp", "2")], "");
+    expect(state.uploadSummary(state.uploads.value)).toBe("Nothing uploaded: 2 files skipped");
+    await state.upload([picked("a.txt", "A")], "");
+    expect(state.uploadSummary(state.uploads.value)).toBe("1 file saved, 2 files skipped");
+    expect(state.uploadSummary([{ status: "error" }, { status: "skipped" }])).toBe(
+      "1 upload failed, 1 file skipped",
+    );
+    expect(state.uploadSummary([{ status: "done" }, { status: "unchanged" }])).toBe(
+      "All uploads saved",
+    );
+  });
+
   test("a name that exists already becomes a new version, and the row says so", async () => {
     await state.refresh(true);
     await state.upload([picked("keep.txt", "K2"), picked("new.txt", "N")], "");
