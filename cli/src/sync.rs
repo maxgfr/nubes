@@ -12,8 +12,8 @@ use nubes_core::{
 };
 
 use crate::config::{FileState, Folder, State};
-use crate::github::{Change, Poll, RefMoved, RemoteState};
-use crate::pool::Pool;
+use crate::github::{Change, Poll, RefMoved, RemoteState, SEALED_SUFFIX};
+use crate::pool::{Pool, PoolState};
 use crate::scan::{hash_file, mtime_ns, scan, LocalFile};
 use crate::util;
 
@@ -184,6 +184,38 @@ fn prune_dirs(root: &Path, path: &str) {
     }
 }
 
+/// Files that cannot be read look like files that were deleted: refused, or
+/// the sync would delete them here too.
+fn require_readable(state: &State, pool: &Pool<'_>, ps: &PoolState) -> Result<()> {
+    let known = |repo: &str| match pool.auto {
+        Some(_) => state.heads.contains_key(repo),
+        None => state.head.is_some() || !state.files.is_empty(),
+    };
+    let empty = pool
+        .members
+        .iter()
+        .zip(&ps.members)
+        .find(|(m, s)| s.head.is_none() && known(&m.full))
+        .map(|(m, _)| &m.full);
+    let missing = state
+        .heads
+        .keys()
+        .find(|repo| pool.members.iter().all(|m| m.full != **repo));
+    if let Some(repo) = empty.or(missing) {
+        bail!("{repo} had files of this folder and is now empty, or cannot be found: nothing was changed. If that is on purpose, delete .nubes/state.json: the next sync then sends this folder's files again");
+    }
+    let altered = ps
+        .members
+        .iter()
+        .flat_map(|m| &m.foreign)
+        .filter_map(|f| f.strip_suffix(SEALED_SUFFIX))
+        .find(|p| state.files.contains_key(*p) && !ps.view.files.contains_key(*p));
+    if let Some(path) = altered {
+        bail!("{path} is in the repository, but .nubes/manifest.json does not describe it any more: nothing was changed. Restore that file from the repository's history");
+    }
+    Ok(())
+}
+
 pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outcome> {
     let ignore = folder.ignore_lines()?;
     let matcher = Matcher::new(&ignore).map_err(anyhow::Error::msg)?;
@@ -193,6 +225,7 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
         let state = folder.load_state()?;
         let stamp = util::stamp(util::now_secs());
         let mut ps = pool.state(&device, &stamp)?;
+        require_readable(&state, pool, &ps)?;
         if ps.encrypted() {
             folder.remember_encrypted()?;
         }

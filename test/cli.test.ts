@@ -565,6 +565,47 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(stored).not.toContain("big.bin.pqbox");
   });
 
+  test("a repository that is gone, hidden or emptied never empties the folder", async () => {
+    const a = folder();
+    write(a, "x.txt", "1");
+    write(a, "docs/y.txt", "2");
+    await nubes(a, ["init", repo]);
+    await nubes(a, ["sync"]);
+    const intact = () => {
+      expect(read(a, "x.txt")).toBe("1");
+      expect(read(a, "docs/y.txt")).toBe("2");
+    };
+    fake.removeRepo(repo);
+    for (const cmd of ["pull", "sync", "push", "status"]) {
+      await expect(nubes(a, [cmd])).rejects.toThrow(/404/);
+      intact();
+    }
+    // There again, with no commit: the token sees it, the files are not in it.
+    fake.addRepo(repo);
+    for (const cmd of ["pull", "sync", "push", "status"]) {
+      await expect(nubes(a, [cmd])).rejects.toThrow(/nothing was changed/);
+      intact();
+    }
+    expect(fake.commitCount(repo)).toBe(0);
+    // What the message says to do when it is on purpose.
+    rmSync(join(a, ".nubes/state.json"));
+    await nubes(a, ["sync"]);
+    intact();
+    expect(fake.files(repo)["x.txt"]).toBe("1");
+  });
+
+  test("a deleted manifest does not make the files of an encrypted folder look deleted", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const a = folder();
+    write(a, "x.txt", "1");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    await nubes(a, ["sync"]);
+    fake.push(repo, { ".nubes/manifest.json": null });
+    for (const cmd of ["pull", "sync"])
+      await expect(nubes(a, [cmd])).rejects.toThrow(/nothing was changed/);
+    expect(read(a, "x.txt")).toBe("1");
+  });
+
   test("push and pull go one way; restore brings back an old version", async () => {
     const a = folder();
     write(a, "x.txt", "1");
@@ -996,6 +1037,23 @@ describe.skipIf(!has)("nubes CLI with a pool of repositories", () => {
     write(a, "web.txt", "edited in the terminal");
     await nubes(a, ["sync"]);
     expect(fake.files(member(2))["web.txt"]).toBe("edited in the terminal");
+  });
+
+  test("a repository of the pool that is gone or emptied never empties the folder", async () => {
+    const a = folder();
+    write(a, "one.txt", "1");
+    await nubes(a, ["init", name]);
+    await nubes(a, ["sync"]);
+    fake.setSize(member(1), 6 * 1024 ** 3);
+    write(a, "two.txt", "2");
+    await nubes(a, ["sync"]);
+    expect(fake.files(member(2))["two.txt"]).toBe("2");
+    fake.removeRepo(member(2));
+    await expect(nubes(a, ["pull"])).rejects.toThrow(/404/);
+    fake.addRepo(member(2));
+    await expect(nubes(a, ["pull"])).rejects.toThrow(member(2));
+    expect(read(a, "one.txt")).toBe("1");
+    expect(read(a, "two.txt")).toBe("2");
   });
 
   test("a public repository of the pool's name is refused before anything is sent, empty or not", async () => {

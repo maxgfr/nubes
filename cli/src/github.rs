@@ -293,7 +293,10 @@ impl GitHub {
         }
     }
 
-    /// The branch's commit, or None if it (or the whole repository) is empty.
+    /// The branch's commit, or None if there is none (no such branch yet, or
+    /// an empty repository). A repository that is gone, or that the token no
+    /// longer sees, answers 404 as well: that one is an error, or its files
+    /// would all look deleted.
     pub fn head(&self, full: &str, branch: &str) -> Result<Option<String>> {
         match self.json(
             "GET",
@@ -301,7 +304,8 @@ impl GitHub {
             None,
         ) {
             Ok(v) => Ok(v["object"]["sha"].as_str().map(str::to_string)),
-            Err(e) if matches!(status_of(&e), Some(404 | 409)) => Ok(None),
+            Err(e) if status_of(&e) == Some(409) => Ok(None),
+            Err(e) if status_of(&e) == Some(404) && self.repo_info(full)?.is_some() => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -376,6 +380,15 @@ impl GitHub {
 
     fn walk(&self, full: &str, tree: &str, prefix: &str, out: &mut Vec<TreeEntry>) -> Result<()> {
         let v = self.json("GET", &format!("/repos/{full}/git/trees/{tree}"), None)?;
+        if v["truncated"].as_bool().unwrap_or(false) {
+            // The files left out would look deleted.
+            let at = if prefix.is_empty() {
+                "the top folder"
+            } else {
+                prefix
+            };
+            bail!("GitHub cannot list all the files of {at} in {full}: there are too many in one folder. Nothing was changed");
+        }
         let entries: Vec<TreeEntry> = serde_json::from_value(v["tree"].clone())?;
         for mut e in entries {
             if !prefix.is_empty() {
