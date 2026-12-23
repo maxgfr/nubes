@@ -33,6 +33,11 @@ function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T
 
 export const idbGet = <T>(key: string) => tx<T | undefined>("readonly", (s) => s.get(key));
 export const idbSet = (key: string, value: unknown) => tx("readwrite", (s) => s.put(value, key));
+/** The keys stored that start with `prefix`. */
+export const idbKeys = (prefix: string) =>
+  tx("readonly", (s) => s.getAllKeys()).then((keys) =>
+    keys.map(String).filter((k) => k.startsWith(prefix)),
+  );
 export const idbDel = (key: string) => tx("readwrite", (s) => s.delete(key));
 
 /**

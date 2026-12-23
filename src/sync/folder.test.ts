@@ -9,6 +9,7 @@ mock.module("../store/idb", () => ({
   idbGet: async (key: string) => db.get(key),
   idbSet: async (key: string, value: unknown) => void db.set(key, value),
   idbDel: async (key: string) => void db.delete(key),
+  idbKeys: async (prefix: string) => [...db.keys()].filter((k) => k.startsWith(prefix)),
   idbUpdate: async (key: string, fn: (v: unknown) => unknown) => {
     const next = fn(db.get(key));
     db.set(key, next);

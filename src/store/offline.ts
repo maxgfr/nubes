@@ -7,7 +7,7 @@
  *   by blob id, so a preview or a download needs no network.
  */
 import type { RemoteState } from "../github/repo";
-import { idbDel, idbGet, idbSet, idbUpdate } from "./idb";
+import { idbDel, idbGet, idbKeys, idbSet, idbUpdate } from "./idb";
 import type { Link } from "./settings";
 
 export const linkKey = (l: Link) => `${l.repo}#${l.branch}#${l.prefix}`;
@@ -25,10 +25,62 @@ export function loadSnapshot(l: Link): Promise<RemoteState | undefined> {
   return idbGet<RemoteState>(`tree:${linkKey(l)}`).catch(() => undefined);
 }
 
-/** Forgets what this device keeps of a folder (on sign-out), except files not sent yet. */
-export async function forgetOffline(l: Link): Promise<void> {
-  await idbDel(`tree:${linkKey(l)}`).catch(() => undefined);
-  await clearPinCache(l);
+/**
+ * Erases the offline copies of every folder this device opened (on sign-out):
+ * the listings and the files kept offline. Not what was never sent. Throws
+ * when the device refuses: something is still there.
+ */
+export async function forgetOffline(): Promise<void> {
+  const erased = await Promise.allSettled([
+    idbKeys("tree:").then((keys) => Promise.all(keys.map(idbDel))),
+    clearPinCaches(),
+  ]);
+  for (const r of erased) if (r.status === "rejected") throw r.reason;
+}
+
+// --- What was never sent, readable here -----------------------------------
+
+/** Something typed or added here that no repository has: only this device can erase or send it. */
+export interface Unsent {
+  kind: "text" | "file";
+  /** Its folder, as {@link linkKey}. */
+  folder: string;
+  path: string;
+}
+
+/**
+ * Text not saved and files not sent that this device keeps in clear for
+ * encrypted folders: those of `only`, or of every folder but the ones known
+ * not to be encrypted.
+ */
+export async function unsentInClear(only?: Link): Promise<Unsent[]> {
+  const keys = only
+    ? [draftsKey(only), pendingKey(only)]
+    : [...(await idbKeys("drafts:")), ...(await idbKeys("pending:"))];
+  const out: Unsent[] = [];
+  for (const key of keys) {
+    const at = key.indexOf(":") + 1;
+    const folder = key.slice(at);
+    const tree = only ? undefined : await idbGet<RemoteState>(`tree:${folder}`);
+    if (tree?.encrypted === false) continue;
+    const kind = key.startsWith("drafts:") ? "text" : "file";
+    const kept = (await idbGet<{ path: string }[]>(key)) ?? [];
+    for (const path of new Set(kept.map((k) => k.path))) out.push({ kind, folder, path });
+  }
+  return out;
+}
+
+/** Erases them. Throws when the device refuses: some are still there. */
+export async function eraseUnsent(items: Unsent[]): Promise<void> {
+  const byKey = new Map<string, Set<string>>();
+  for (const { kind, folder, path } of items) {
+    const key = `${kind === "text" ? "drafts" : "pending"}:${folder}`;
+    byKey.set(key, (byKey.get(key) ?? new Set()).add(path));
+  }
+  for (const [key, paths] of byKey)
+    await idbUpdate<{ path: string }[]>(key, (now) =>
+      (now ?? []).filter((k) => !paths.has(k.path)),
+    );
 }
 
 // --- Uploads waiting for the network -------------------------------------
@@ -213,6 +265,13 @@ export async function syncPinCache(
     done++;
   }
   return have.size + done;
+}
+
+async function clearPinCaches(): Promise<void> {
+  if (!hasCaches()) return;
+  const names = await caches.keys();
+  const ours = names.filter((n) => n.startsWith(`${PIN_CACHE_PREFIX}:`));
+  await Promise.all(ours.map((n) => caches.delete(n)));
 }
 
 export async function clearPinCache(l: Link): Promise<void> {

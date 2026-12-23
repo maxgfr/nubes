@@ -27,8 +27,10 @@ import {
   clearPinCache,
   type Draft,
   dropPending,
+  eraseUnsent,
   forgetOffline,
   isPinned,
+  linkKey,
   loadDrafts,
   loadPins,
   loadSnapshot,
@@ -37,6 +39,8 @@ import {
   savePins,
   saveSnapshot,
   syncPinCache,
+  type Unsent,
+  unsentInClear,
 } from "./store/offline";
 import {
   deviceName,
@@ -189,6 +193,9 @@ export function lockFolder(): void {
   const r = remote.value;
   if (r) r.cipher = null;
   keyVersion.value++;
+  // Without the key, its files are not readable here any more: neither are their copies.
+  forgetBlobs();
+  void clearPinCache(l);
 }
 
 /** Links a new, empty folder and encrypts it end to end with `passphrase`. */
@@ -321,8 +328,8 @@ export async function signOut(): Promise<void> {
   keyVersion.value++;
   whole = null;
   gone = [];
-  const l = link.value;
-  if (l) await forgetOffline(l);
+  forgetBlobs();
+  // First: what is being read or kept offline now stops there, and is not stored again below.
   batch(() => {
     session.value = null;
     remoteState.value = null;
@@ -330,6 +337,14 @@ export async function signOut(): Promise<void> {
     unsaved.value = [];
     checkError.value = null;
   });
+  try {
+    await forgetOffline();
+  } catch {
+    toast(
+      "Some offline copies could not be erased from this device: clear this site's data in the browser's settings.",
+      "error",
+    );
+  }
 }
 
 export async function chooseRepo(next: Link | null): Promise<void> {
@@ -401,25 +416,41 @@ export async function keepText(
 }
 
 /**
- * The files of an encrypted folder whose unsaved text is on this device,
- * readable without the passphrase; none for a folder that is not encrypted.
+ * What was typed or added here for encrypted folders and never sent: it is on
+ * this device, readable without the passphrase. Of the current folder, or of
+ * `every` folder this device opened (on sign-out). When the device cannot
+ * tell, what this page knows of.
  */
-export async function readableText(): Promise<string[]> {
+export async function readableHere(every = false): Promise<Unsent[]> {
   const l = link.value;
-  if (!l || !remoteState.value?.encrypted) return [];
-  const paths = [...unsaved.value, ...(await loadDrafts(l))].map((d) => d.path);
-  return [...new Set(paths)];
+  const encrypted = !!l && (remoteState.value?.encrypted ?? l.encrypted ?? false);
+  const shown = (l && encrypted ? unsaved.value : []).map(
+    (d): Unsent => ({ kind: "text", folder: linkKey(l as Link), path: d.path }),
+  );
+  if (!every && !encrypted) return [];
+  const stored = await unsentInClear(every ? undefined : (l ?? undefined)).catch(() => []);
+  // The current folder is known better than its last listing is.
+  const mine = l ? linkKey(l) : null;
+  const all = [...shown, ...stored.filter((u) => u.folder !== mine || encrypted)];
+  return [...new Map(all.map((u) => [`${u.kind}:${u.folder}:${u.path}`, u])).values()];
 }
 
-/** Erases the unsaved text of these files. Throws when the device refuses: it is still there. */
-export async function eraseText(paths: string[]): Promise<void> {
+/** The folder of `u` when it is not the one shown now, in words. */
+export function elsewhere(u: Unsent): string | null {
+  const l = link.value;
+  return l && u.folder === linkKey(l) ? null : (u.folder.split("#")[0] ?? null);
+}
+
+/** Erases them. Throws when the device refuses: some are still there. */
+export async function eraseHere(items: Unsent[]): Promise<void> {
+  await eraseUnsent(items);
   const l = link.value;
   if (!l) return;
-  const list = await changeDrafts(
-    l,
-    paths.map((p) => [p, null]),
-  );
-  if (link.value === l) unsaved.value = list;
+  const [texts, files] = await Promise.all([loadDrafts(l), pendingFiles(l)]);
+  if (link.value !== l) return;
+  unsaved.value = texts;
+  pendingCount.value = files.length;
+  if (files.length === 0) uploads.value = uploads.value.filter((u) => u.status !== "pending");
 }
 
 /** Closing or reloading the page now would lose something. */
@@ -570,6 +601,11 @@ export function startPolling(): () => void {
 
 const blobCache = new Map<string, Blob>();
 let blobCacheBytes = 0;
+
+function forgetBlobs(): void {
+  blobCache.clear();
+  blobCacheBytes = 0;
+}
 
 /** A file's content (cached in memory, up to ~150 MB). */
 export async function fetchBlob(sha: string, type = "application/octet-stream"): Promise<Blob> {
@@ -962,6 +998,8 @@ export async function updatePins(): Promise<boolean> {
     } while (pinAgain);
     return true;
   } catch (err) {
+    // Signed out, or another folder opened, while the files were read: nothing went wrong.
+    if (!session.value || link.value !== l) return false;
     if (!(err instanceof TypeError)) fail(err);
     else toast("The network went away: not everything is kept on this device yet.", "error");
     return false;

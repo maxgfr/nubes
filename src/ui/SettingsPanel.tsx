@@ -5,17 +5,19 @@ import type { MemberSize } from "../github/pool";
 import {
   chooseRepo,
   describeError,
-  eraseText,
+  elsewhere,
+  eraseHere,
   link,
   locked,
   lockFolder,
-  readableText,
+  readableHere,
   remote,
   remoteState,
   sending,
   session,
   signOut,
 } from "../state";
+import type { Unsent } from "../store/offline";
 import { deviceName, setDeviceName } from "../store/settings";
 import { humanSize } from "./format";
 import { Modal } from "./Modal";
@@ -109,28 +111,46 @@ function PoolStorage(props: { sizes: MemberSize[]; max: number }) {
   );
 }
 
-/** Unsaved text of an encrypted folder would stay behind, readable: the person says what becomes of it. */
-function KeptText(props: { paths: string[]; onErase: () => void; onKeep: () => void }) {
+/** What was never sent of an encrypted folder would stay behind, readable: the person says what becomes of it. */
+function Kept(props: { items: Unsent[]; onErase: () => void; onKeep: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.focus(), []);
+  const named = (kind: Unsent["kind"]) =>
+    props.items
+      .filter((u) => u.kind === kind)
+      .map((u) => {
+        const other = elsewhere(u);
+        return other ? `${u.path} (${other})` : u.path;
+      })
+      .join(", ");
+  const texts = named("text");
+  const files = named("file");
   return (
     <div
       class="card"
       role="alertdialog"
-      aria-label="Text left on this device"
+      aria-label={files ? "Files left on this device" : "Text left on this device"}
       tabIndex={-1}
       ref={ref}
     >
-      <p>
-        Text you did not save in <b>{props.paths.join(", ")}</b> is on this device, not encrypted:
-        whoever uses this browser can read it, without the passphrase.
-      </p>
+      {texts && (
+        <p>
+          Text you did not save in <b>{texts}</b> is on this device, not encrypted: whoever uses
+          this browser can read it, without the passphrase.
+        </p>
+      )}
+      {files && (
+        <p>
+          Files added offline and not sent yet are on this device, not encrypted: <b>{files}</b>.
+          They are in no repository: erased here, they are lost.
+        </p>
+      )}
       <div class="row">
         <button type="button" class="btn danger" onClick={props.onErase}>
-          Erase the text
+          {files ? "Erase them" : "Erase the text"}
         </button>
         <button type="button" class="btn" onClick={props.onKeep}>
-          Keep it on this device
+          {files ? "Keep them on this device" : "Keep it on this device"}
         </button>
       </div>
     </div>
@@ -140,33 +160,33 @@ function KeptText(props: { paths: string[]; onErase: () => void; onKeep: () => v
 export function Settings(props: { onClose: () => void }) {
   const device = useSignal(deviceName());
   const leaving = useSignal(false);
-  const kept = useSignal<{ paths: string[]; go: () => unknown } | null>(null);
+  const kept = useSignal<{ items: Unsent[]; go: () => unknown } | null>(null);
   const failed = useSignal<string | null>(null);
   const l = link.value;
   /** Leaves the folder; asks once more while files are on their way. */
-  const leave = (go: () => Promise<void>) => {
+  const leave = (go: () => Promise<void>, every = false) => {
     if (sending.value && !leaving.value) {
       leaving.value = true;
       return;
     }
-    void askText(go);
+    void askFirst(go, every);
   };
-  /** Goes, once what becomes of the text left on this device is chosen. */
-  const askText = async (go: () => unknown) => {
-    const paths = await readableText();
-    if (paths.length > 0) kept.value = { paths, go };
+  /** Goes, once what becomes of what was never sent is chosen (of `every` folder on sign-out). */
+  const askFirst = async (go: () => unknown, every = false) => {
+    const items = await readableHere(every);
+    if (items.length > 0) kept.value = { items, go };
     else done(go);
   };
   const done = (go: () => unknown) => {
     props.onClose();
     void go();
   };
-  const erase = async (paths: string[], go: () => unknown) => {
+  const erase = async (items: Unsent[], go: () => unknown) => {
     try {
-      await eraseText(paths);
+      await eraseHere(items);
       done(go);
     } catch (err) {
-      failed.value = `The text could not be erased, it is still on this device. ${describeError(err)}`;
+      failed.value = `Not everything could be erased, some of it is still on this device. ${describeError(err)}`;
     }
   };
   return (
@@ -212,7 +232,7 @@ export function Settings(props: { onClose: () => void }) {
           <button type="button" class="btn" onClick={() => leave(() => chooseRepo(null))}>
             Use another repository
           </button>
-          <button type="button" class="btn danger" onClick={() => leave(signOut)}>
+          <button type="button" class="btn danger" onClick={() => leave(signOut, true)}>
             Sign out
           </button>
         </div>
@@ -223,9 +243,9 @@ export function Settings(props: { onClose: () => void }) {
           </p>
         )}
         {kept.value && (
-          <KeptText
-            paths={kept.value.paths}
-            onErase={() => kept.value && void erase(kept.value.paths, kept.value.go)}
+          <Kept
+            items={kept.value.items}
+            onErase={() => kept.value && void erase(kept.value.items, kept.value.go)}
             onKeep={() => kept.value && done(kept.value.go)}
           />
         )}
@@ -245,7 +265,7 @@ export function Settings(props: { onClose: () => void }) {
               </span>
             </span>
             {!locked.value && (
-              <button type="button" class="btn small" onClick={() => void askText(lockFolder)}>
+              <button type="button" class="btn small" onClick={() => void askFirst(lockFolder)}>
                 Forget the key here
               </button>
             )}

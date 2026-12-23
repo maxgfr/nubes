@@ -11,6 +11,7 @@ import { createFakeGitHub, type FakeGitHub } from "../test/fake-github";
 // "Connection to Indexed Database server lost" does.
 const db = new Map<string, unknown>();
 let failReads = 0;
+let failDeletes = false;
 function read(key: string): unknown {
   if (failReads > 0) {
     failReads--;
@@ -35,8 +36,10 @@ mock.module("./store/idb", () => ({
     db.set(key, structuredClone(value));
   },
   idbDel: async (key: string) => {
+    if (failDeletes) throw new Error("Connection to Indexed Database server lost");
     db.delete(key);
   },
+  idbKeys: async (prefix: string) => [...db.keys()].filter((k) => k.startsWith(prefix)),
 }));
 
 const { loadEngineSync } = await import("./engine");
@@ -59,6 +62,7 @@ let fake: FakeGitHub;
 beforeEach(() => {
   db.clear();
   failReads = 0;
+  failDeletes = false;
   intercept = () => null;
   fake = createFakeGitHub();
   fake.addRepo("octo/files");
@@ -529,6 +533,79 @@ describe("a repository emptied, or taken away", () => {
     await state.refresh(true);
     expect(state.checkError.value).toContain("not found");
     expect(copies()).toBe(1);
+  });
+});
+
+describe("signing out", () => {
+  const OTHER = { repo: "octo/other", branch: "main", prefix: "" };
+  const draft = (path: string) => ({ path, baseSha: null, text: "a secret thought", at: 1 });
+  beforeEach(() => {
+    fake.addRepo("octo/other");
+    fake.push("octo/other", { "b.txt": "B" });
+  });
+  afterEach(() => Reflect.deleteProperty(globalThis, "caches"));
+
+  test("erases the offline copies of every folder, not only of the one open", async () => {
+    const caches = fakeCaches();
+    await state.refresh(true);
+    state.pins.value = [""];
+    await state.updatePins();
+    await state.chooseRepo(OTHER);
+    await Bun.sleep(0);
+    caches.set("another-app", new Map());
+    db.set("nubes-something-else", 1);
+    expect(caches.has("nubes-pins:octo/files#main#")).toBe(true);
+    expect([...db.keys()].filter((k) => k.startsWith("tree:"))).toHaveLength(2);
+
+    await state.signOut();
+    expect([...caches.keys()]).toEqual(["another-app"]);
+    expect([...db.keys()]).toEqual(["nubes-something-else"]);
+  });
+
+  test("says so when the device refuses to erase them", async () => {
+    await state.refresh(true);
+    await Bun.sleep(0);
+    failDeletes = true;
+    await state.signOut();
+    expect(state.session.value).toBeNull();
+    expect(state.toasts.value.some((t) => /could not be erased/.test(t.text))).toBe(true);
+  });
+
+  test("names what was never sent of the encrypted folders, this one or another", async () => {
+    await state.refresh(true);
+    await Bun.sleep(0);
+    db.set("tree:octo/diary#main#", { encrypted: true });
+    await changeDrafts({ repo: "octo/diary", branch: "main", prefix: "" }, [
+      ["day.md", draft("day.md")],
+    ]);
+    await addPending({ repo: "octo/diary", branch: "main", prefix: "" }, [
+      { path: "scan.pdf", file: new Blob(["S"]) },
+    ]);
+    // Of a folder that is not encrypted: not asked about.
+    await changeDrafts(LINK, [["plain.md", draft("plain.md")]]);
+
+    expect(await state.readableHere()).toEqual([]);
+    const items = await state.readableHere(true);
+    expect(items.map((u) => [u.kind, u.path, state.elsewhere(u)])).toEqual([
+      ["text", "day.md", "octo/diary"],
+      ["file", "scan.pdf", "octo/diary"],
+    ]);
+    await state.eraseHere(items);
+    expect(await state.readableHere(true)).toEqual([]);
+    expect((await loadDrafts(LINK)).map((d) => d.path)).toEqual(["plain.md"]);
+  });
+
+  test("the files added offline to the encrypted folder shown are named too, and leave the queue", async () => {
+    await state.refresh(true);
+    state.remoteState.value = { ...(state.remoteState.value as object), encrypted: true } as never;
+    await queue({ "scan.pdf": "S" });
+    const items = await state.readableHere();
+    expect(items.map((u) => [u.kind, u.path, state.elsewhere(u)])).toEqual([
+      ["file", "scan.pdf", null],
+    ]);
+    await state.eraseHere(items);
+    expect(await queued()).toEqual([]);
+    expect(state.pendingCount.value).toBe(0);
   });
 });
 

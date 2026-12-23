@@ -101,11 +101,14 @@
 - Offline copies stay in the browser's storage for this site: the last
   listing, files added offline and text typed in the editor but not saved in
   IndexedDB, the files of folders marked "Keep offline" in Cache Storage (all
-  of them decrypted, for an encrypted folder). Signing out erases the listing
-  and the offline files; files added offline and not sent yet stay until they
-  are, text not saved until you save or discard it. Before signing out of an
-  encrypted folder, leaving it or forgetting its key, the page says which
-  files have such text and asks whether to erase or keep it.
+  of them decrypted, for an encrypted folder). Signing out erases the listings
+  and the offline files of every folder opened in this browser, and says so if
+  it could not. Files added offline and not sent yet stay until they are, text
+  not saved until you save or discard it: no repository has them. Before
+  signing out, the page names those of encrypted folders and asks whether to
+  erase or keep them; the same for the current folder before leaving it or
+  forgetting its key, which also erases its offline files. When the token
+  expires, the page signs out by itself: nobody is asked, they stay.
 
 ## CLI
 
