@@ -65,6 +65,8 @@ export interface RemoteState {
   manifest?: Manifest;
   /** The manifest is of an older version and this device has the key: it is rewritten before the next change. */
   outdated?: boolean;
+  /** The ids of a version 2 manifest could not be read without the key: `files` have their stored ids instead. */
+  locked?: boolean;
   /** Encrypted folder: plain id → stored blob id. */
   stored?: Map<string, string>;
   /** Encrypted folder: files nubes did not write (no manifest entry), left alone. */
@@ -144,8 +146,8 @@ export class Remote {
   /** Plain id → stored id and size, for content seen or uploaded. */
   readonly #known = new Map<string, { blob: string; size: number }>();
   readonly #manifests = new Map<string, Manifest>();
-  /** Stored ids given in place of the plain ones, for files read while locked. */
-  readonly #opaque = new Set<string>();
+  /** Stored ids given in place of the plain ones (the last state was read locked): the entries they stand for. */
+  #opaque = new Map<string, [path: string, e: Sealed][]>();
 
   constructor(
     readonly gh: GitHub,
@@ -260,6 +262,7 @@ export class Remote {
     }
     const stored = new Map<string, string>();
     const foreign: string[] = [];
+    const opaque = new Map<string, [path: string, e: Sealed][]>();
     let hasMeta = false;
     let metaBlob: string | null = null;
     for (const e of entries) {
@@ -289,10 +292,11 @@ export class Remote {
         blobs.add(plain);
         stored.set(plain, e.sha);
         this.#known.set(plain, { blob: e.sha, size: m.size });
-      } else this.#opaque.add(e.sha);
+      } else opaque.set(e.sha, [...(opaque.get(e.sha) ?? []), [path, m]]);
       files.set(path, { sha: plain ?? e.sha, size: m.size, mode: e.mode });
     }
     this.encrypted = encrypted;
+    this.#opaque = opaque;
     return {
       head,
       tree,
@@ -304,6 +308,7 @@ export class Remote {
       keyBlob,
       manifest,
       outdated: manifest.version !== MANIFEST_VERSION && this.unlocked && files.size > 0,
+      locked: opaque.size > 0,
       stored,
       foreign,
     };
@@ -472,9 +477,12 @@ export class Remote {
   async get(sha: string): Promise<Uint8Array> {
     const { full } = this.target;
     if (!this.encrypted) return this.gh.blob(full, sha);
-    const blob = this.#known.get(sha)?.blob ?? (this.#opaque.has(sha) ? sha : null);
-    if (!blob) throw new Error(`No encrypted content for ${sha}`);
     const cipher = this.#cipher();
+    const entries = this.#opaque.get(sha);
+    // Listed before the key was known: this is where their ids are checked.
+    for (const [path, e] of entries ?? []) cipher.openId(e.id ?? "", e.blobSha, path);
+    const blob = this.#known.get(sha)?.blob ?? (entries ? sha : null);
+    if (!blob) throw new Error(`No encrypted content for ${sha}`);
     return cipher.decrypt(await this.gh.blob(full, blob));
   }
 

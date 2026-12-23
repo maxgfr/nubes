@@ -408,7 +408,9 @@ let blobCacheBytes = 0;
 
 /** A file's content (cached in memory, up to ~150 MB). */
 export async function fetchBlob(sha: string, type = "application/octet-stream"): Promise<Blob> {
-  const hit = blobCache.get(sha);
+  // A stored id does not say for which path it was checked: `r.get` does it each time.
+  const cached = !remoteState.value?.locked;
+  const hit = cached && blobCache.get(sha);
   if (hit) return hit.type === type ? hit : new Blob([hit], { type });
   const r = remote.value;
   if (!r) throw new Error("not connected");
@@ -422,7 +424,7 @@ export async function fetchBlob(sha: string, type = "application/octet-stream"):
     blobCache.delete(k);
     blobCacheBytes -= v.size;
   }
-  if (blob.size < 50 * 1024 * 1024) {
+  if (cached && blob.size < 50 * 1024 * 1024) {
     blobCache.set(sha, blob);
     blobCacheBytes += blob.size;
   }
@@ -713,7 +715,7 @@ let pinAgain = false;
 export async function updatePins(): Promise<void> {
   const l = link.value;
   // A locked folder's files cannot be read yet: they are kept once it is unlocked.
-  if (!l || locked.value) return;
+  if (!l || locked.value || remoteState.value?.locked) return;
   if (pinning) {
     pinAgain = true;
     return;

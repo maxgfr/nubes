@@ -273,6 +273,7 @@ export class Pool {
         members.every((s) => s.head && s.hasMeta && (s.encrypted || !first || !spec)),
       encrypted: !!first,
       keyBlob: first?.keyBlob ?? null,
+      locked: members.some((s) => s.locked),
       stored,
       foreign: members.flatMap((s) => s.foreign ?? []),
       members,

@@ -246,6 +246,44 @@ describe("files added offline to an encrypted folder", () => {
   });
 });
 
+describe("a folder listed before it is unlocked", () => {
+  test("a file put under another name is refused once unlocked, the others open", async () => {
+    fake.addRepo("octo/vault");
+    const link = { repo: "octo/vault", branch: "main", prefix: "" };
+    await state.createEncrypted(link, "correct horse battery staple");
+    const names = ["a.txt", "b.txt", "c.txt"];
+    await state.upload(
+      names.map((path) => ({ path, file: new File([`content of ${path}`], path) })),
+      "",
+    );
+    const gh = state.session.value?.gh as InstanceType<typeof GitHub>;
+    const { files } = JSON.parse(fake.files("octo/vault")[".nubes/manifest.json"] as string);
+    // a.txt and b.txt swapped, encrypted files included.
+    const json = JSON.stringify({
+      version: 2,
+      files: { ...files, "a.txt": files["b.txt"], "b.txt": files["a.txt"] },
+    });
+    fake.push("octo/vault", {
+      ".nubes/manifest.json": json,
+      "a.txt.pqbox": await gh.blob("octo/vault", files["b.txt"].blobSha),
+      "b.txt.pqbox": await gh.blob("octo/vault", files["a.txt"].blobSha),
+    });
+
+    // Another browser, without the key.
+    state.lockFolder();
+    db.clear();
+    await state.chooseRepo({ ...link });
+    expect(state.locked.value).toBe(true);
+    await state.unlockFolder("correct horse battery staple");
+    expect(state.toasts.value.some((t) => /was altered/.test(t.text))).toBe(true);
+    const listed = state.remoteState.value?.files;
+    expect([...(listed?.keys() ?? [])].sort()).toEqual(names);
+    const open = async (p: string) => (await state.fetchBlob(listed?.get(p)?.sha as string)).text();
+    for (const p of ["a.txt", "b.txt"]) await expect(open(p)).rejects.toThrow("was altered");
+    expect(await open("c.txt")).toBe("content of c.txt");
+  });
+});
+
 describe("the key this device keeps", () => {
   test("stays when it cannot be opened: only the user forgets it", async () => {
     const kept = new Map([["nubes.key.v1:octo/files#main#", "not a key"]]);

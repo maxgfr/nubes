@@ -61,6 +61,9 @@
   that differs from the others is refused by every device. A device never
   takes the public key from `meta.json`, only from the key it unlocked; it compares
   the two before it uses a key it kept (with a changed `meta.json` it asks the passphrase).
+- The web app lists an encrypted folder before its passphrase is given: names
+  and sizes as the repository gives them, not checked. A file opened from that
+  list once the key is there is checked against its name first.
 - A new device only knows what the repository says. If someone removed every
   trace of encryption (key file, manifest, encrypted files), it sees a plain
   folder: when a folder you encrypted does not ask for its passphrase, stop.
