@@ -883,7 +883,9 @@ function uploadNow(
     await loadEngine();
     const r = remote.value;
     if (!r) throw new Error("not connected");
-    let s = remoteState.value ?? (await r.state());
+    const shown = remoteState.value;
+    // What is shown may be older than the folder's first files, sent by an upload that then failed.
+    let s = shown?.head && shown.hasMeta ? shown : await r.state();
     if (!s.head || !s.hasMeta) {
       await r.ensureMeta(s);
       s = await r.state();
