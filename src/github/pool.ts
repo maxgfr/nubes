@@ -428,14 +428,20 @@ export class Pool {
     };
   }
 
-  /** The engine's merge; a single repository needs no engine (nor its download). */
+  /**
+   * The engine's merge. A single repository needs no engine (nor its
+   * download). In a locked pool, whether two copies of a path are the same
+   * cannot be told: the first one is shown, and nothing is cleaned up yet.
+   */
   async #merge(members: RemoteState[]): Promise<View> {
-    if (!this.spec) {
-      const m = members[0];
-      const files: Snapshot = m ? snapshot(m) : {};
+    if (!this.spec || members.some((s) => s.locked)) {
+      const owner = new Map<string, number>();
+      for (const [i, s] of members.entries())
+        for (const p of s.files.keys()) if (!owner.has(p)) owner.set(p, i + 1);
+      const files = members.map((s) => Object.entries(snapshot(s))).reverse();
       return {
-        files,
-        owner: Object.fromEntries(Object.keys(files).map((p) => [p, 1])),
+        files: Object.fromEntries(files.flat()),
+        owner: Object.fromEntries(owner),
         fixups: [],
       };
     }

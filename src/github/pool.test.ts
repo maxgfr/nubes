@@ -129,6 +129,37 @@ describe("pool", () => {
     expect(text(await other.get(s.files.get("secret.txt")?.sha as string))).toBe("one");
   });
 
+  test("a locked pool with the same new file in two repositories: another file can be deleted", async () => {
+    const { fake, gh, pool } = setup();
+    const p = pool();
+    const key = await p.initEncryption(PASS);
+    await write(p, { "one.txt": "1" });
+    fake.setSize("octo/box-1", 2 * 1024 ** 3);
+    await write(p, { "two.txt": "2" });
+    // Two devices added dup.txt, the same, to both repositories.
+    for (const n of [1, 2]) {
+      const target = { full: `octo/box-${n}`, branch: "main", prefix: "" };
+      const one = new Pool(gh, null, target);
+      one.cipher = key;
+      await write(one, { "dup.txt": "same" });
+    }
+
+    const locked = pool();
+    const s = await locked.state();
+    expect([...s.files.keys()].sort()).toEqual(["dup.txt", "one.txt", "two.txt"]);
+    await locked.apply(() => [{ path: "two.txt", sha: null }], "delete");
+    expect(own(fake.files("octo/box-1"))).toEqual(["dup.txt.pqbox", "one.txt.pqbox"]);
+    expect(own(fake.files("octo/box-2"))).toEqual(["dup.txt.pqbox"]);
+
+    // Once unlocked, the extra copy goes with the next change.
+    await locked.unlock(await locked.state(), PASS);
+    await locked.apply(() => [], "clean up");
+    expect(own(fake.files("octo/box-1"))).toEqual(["dup.txt.pqbox", "one.txt.pqbox"]);
+    expect(own(fake.files("octo/box-2"))).toEqual([]);
+    const { files } = await locked.state();
+    expect(text(await locked.get(files.get("dup.txt")?.sha as string))).toBe("same");
+  });
+
   test("the plain id of an encrypted file is never sent, even before the folder was read", async () => {
     const { fake, gh, pool } = setup();
     fake.addRepo("octo/files");
