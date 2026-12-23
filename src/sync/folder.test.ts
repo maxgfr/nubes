@@ -195,6 +195,68 @@ describe("a file saved here while the sync downloads", () => {
   });
 });
 
+describe("a folder linked again, its last sync forgotten", () => {
+  for (const passphrase of [undefined, "correct horse battery staple"])
+    test(`loses nothing, and copies only what changed here (${passphrase ? "encrypted" : "plain"})`, async () => {
+      const fake = createFakeGitHub();
+      fake.addRepo("octo/files");
+      const gh = new GitHub("test-token", {
+        api: "https://api.test",
+        fetch: (input, init) => fake.handle(new Request(input, init)),
+        sleep: async () => {},
+      });
+      const open = () => new Pool(gh, null, { full: "octo/files", branch: "main", prefix: "" });
+      const pool = open();
+      if (passphrase) await pool.initEncryption(passphrase);
+      const files = new Map([
+        ["same.txt", "same"],
+        ["behind.txt", "version 1"],
+        ["edited.txt", "before"],
+        ["deleted-there.txt", "still here"],
+        ["deleted-here.txt", "still there"],
+      ]);
+      const link = () => ({
+        handle: directory(files) as unknown as FileSystemDirectoryHandle,
+        name: "root",
+        base: { head: null, files: {} },
+        lastSync: 0,
+      });
+      await syncFolder(pool, link(), "laptop");
+      // Since then: two versions and a deletion from the phone, an edit and a deletion here.
+      for (const text of ["version 2", "version 3"]) {
+        const data = new TextEncoder().encode(text);
+        const sha = gitBlobSha(data);
+        await pool.apply(async (s) => {
+          await pool.put(data, sha, s, "behind.txt");
+          return [{ path: "behind.txt", sha }];
+        }, "phone");
+      }
+      await pool.apply(() => [{ path: "deleted-there.txt", sha: null }], "phone");
+      files.set("edited.txt", "after, here");
+      files.delete("deleted-here.txt");
+
+      const reloaded = open();
+      reloaded.cipher = pool.cipher;
+      const linked = link();
+      const { plan: p } = await syncFolder(reloaded, linked, "laptop");
+      expect(p.summary).toMatchObject({ deleteLocal: 0, deleteRemote: 0, conflicts: 1 });
+      const copy = [...files.keys()].find((f) => f.includes(".conflict-")) as string;
+      expect(Object.fromEntries(files)).toEqual({
+        "same.txt": "same",
+        "behind.txt": "version 3",
+        "edited.txt": "before",
+        [copy]: "after, here",
+        "deleted-there.txt": "still here",
+        "deleted-here.txt": "still there",
+      });
+      expect([...(await reloaded.state()).files.keys()].sort()).toEqual([...files.keys()].sort());
+
+      const again = await syncFolder(reloaded, linked, "laptop");
+      expect(again.plan.actions).toEqual([]);
+      expect(again.committed).toBe(false);
+    });
+});
+
 describe("folder sync", () => {
   test("an encrypted pool whose second repository lost its key is refused", async () => {
     const fake = createFakeGitHub();

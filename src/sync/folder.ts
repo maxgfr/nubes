@@ -17,7 +17,7 @@ import {
   plan,
   type Snapshot,
 } from "../engine";
-import { RefMovedError, type TreeChange } from "../github/client";
+import { GitHubError, RefMovedError, type TreeChange } from "../github/client";
 import type { Pool, PoolState } from "../github/pool";
 import { LockedError, SEALED_SUFFIX } from "../github/repo";
 import { idbSet } from "../store/idb";
@@ -118,6 +118,29 @@ function requireReadable(r: Pool, base: Base, rs: PoolState): void {
     );
 }
 
+/** Requests one sync may spend on looking for earlier versions (GitHub allows 5000 an hour). */
+const MAX_LOOKUPS = 500;
+
+/** Whether `sha` is one of the latest versions of `path` in the repository. `spend`: may one more request be made. */
+async function isEarlier(
+  r: Pool,
+  path: string,
+  sha: string,
+  spend: () => boolean,
+): Promise<boolean> {
+  try {
+    if (!spend()) return false;
+    for (const c of await r.history(path)) {
+      if (!spend()) return false;
+      if ((await r.versionAt(path, c.sha)) === sha) return true;
+    }
+  } catch (err) {
+    // No network, or GitHub refuses: the sync stops. An old version that cannot be read just does not count.
+    if (err instanceof TypeError || err instanceof GitHubError) throw err;
+  }
+  return false;
+}
+
 export interface FolderSyncResult {
   plan: Plan;
   committed: boolean;
@@ -137,6 +160,7 @@ export async function syncFolder(
 ): Promise<FolderSyncResult> {
   await loadEngine();
   const root = l.handle as unknown as DirHandle;
+  let lookups = 0;
   for (let attempt = 0; attempt < 5; attempt++) {
     progress("Reading the repository");
     let rs: PoolState = await r.state();
@@ -161,13 +185,23 @@ export async function syncFolder(
     } finally {
       ignore.free();
     }
+    // A folder linked again has no memory of its last sync. A file that is an earlier version of the
+    // repository's was not changed here, it is only behind: updated, with no conflict copy.
+    const base: Record<string, FileState> = { ...l.base.files };
+    for (const [path, f] of local) {
+      const there = rs.files.get(path);
+      if (base[path] || !there || there.sha === f.sha) continue;
+      progress(`Looking for earlier versions of ${path}`);
+      if (await isEarlier(r, path, f.sha, () => ++lookups <= MAX_LOOKUPS))
+        base[path] = { sha: f.sha, size: f.size, mtime: 0 };
+    }
     const snap = (m: Iterable<[string, { sha: string; size: number }]>): Snapshot => {
       const o: Snapshot = {};
       for (const [p, e] of m) o[p] = { sha: e.sha, size: e.size };
       return o;
     };
     const p = plan({
-      base: snap(Object.entries(l.base.files)),
+      base: snap(Object.entries(base)),
       local: snap(local),
       remote: snap(rs.files),
       ignore: ignoreText.split("\n"),
@@ -266,7 +300,7 @@ export async function syncFolder(
     for (const path of notHere) delete files[path];
     // As before this sync: the next one then sees a change made here.
     for (const path of left) {
-      const old = l.base.files[path];
+      const old = base[path];
       if (old) files[path] = { ...old, mtime: 0 };
       else delete files[path];
     }
