@@ -65,6 +65,8 @@ impl std::error::Error for RefMoved {}
 #[derive(Debug, Clone)]
 pub struct RepoInfo {
     pub default_branch: String,
+    /// Only when GitHub says so: false when the answer does not tell.
+    pub private: bool,
     /// What the account may do (a fine-grained token may still be read-only: see `can_write`).
     pub can_push: bool,
     /// In bytes, as GitHub reports it: updated a while after changes, every version counts.
@@ -75,6 +77,7 @@ impl RepoInfo {
     fn from_json(v: &Value) -> Self {
         Self {
             default_branch: v["default_branch"].as_str().unwrap_or("main").to_string(),
+            private: v["private"].as_bool() == Some(true),
             can_push: v["permissions"]["push"].as_bool().unwrap_or(true),
             size: v["size"].as_u64().unwrap_or(0) * 1024,
         }

@@ -15,7 +15,7 @@ use nubes_core::{Entry, Member, MergeInput, PlaceInput, Placement, PoolChange, S
 use crate::config::{Config, MemberState, PoolConfig, State};
 use crate::crypt::Cipher;
 use crate::github::{
-    no_longer_encrypted, status_of, GitHub, RefMoved, Remote, RemoteFile, RemoteState,
+    no_longer_encrypted, status_of, GitHub, RefMoved, Remote, RemoteFile, RemoteState, RepoInfo,
 };
 
 pub struct Pool<'a> {
@@ -59,6 +59,15 @@ impl PoolState {
     pub fn file_count(&self) -> usize {
         self.view.files.len()
     }
+}
+
+/// A pool only uses private repositories. Anyone can read a public one of the
+/// right name, whoever made it: refused, as when GitHub does not say.
+fn require_private(full: &str, info: &RepoInfo) -> Result<()> {
+    if !info.private {
+        bail!("{full} is not a private repository: anyone could read the files sent there, so nubes does not use it. Make it private on GitHub, or choose another name");
+    }
+    Ok(())
 }
 
 fn snapshot(r: &RemoteState) -> Snapshot {
@@ -122,7 +131,8 @@ impl<'a> Pool<'a> {
         }
     }
 
-    /// Adds the members that exist after the known ones; whether there were any.
+    /// Adds the members that exist after the known ones; whether there were
+    /// any. Refuses a public one.
     pub fn discover(&mut self) -> Result<bool> {
         let Some(p) = self.auto.clone() else {
             return Ok(false);
@@ -130,9 +140,11 @@ impl<'a> Pool<'a> {
         let mut found = false;
         loop {
             let n = self.members.len() as u32 + 1;
-            let Some(info) = self.gh.repo_info(&format!("{}/{}-{n}", p.owner, p.name))? else {
+            let full = format!("{}/{}-{n}", p.owner, p.name);
+            let Some(info) = self.gh.repo_info(&full)? else {
                 return Ok(found);
             };
+            require_private(&full, &info)?;
             self.members
                 .push(Remote::member(self.gh, &p, n, &info.default_branch));
             found = true;
@@ -309,14 +321,17 @@ impl<'a> Pool<'a> {
     /// Assigns each remote change to a member (`create` new ones first if needed).
     pub fn place(&self, ps: &PoolState, changes: &[PoolChange]) -> Result<Placement> {
         let limit = self.auto.as_ref().map(|p| p.max_size);
-        // Room only matters for new paths: no need to ask GitHub otherwise.
-        let new_paths = changes
-            .iter()
-            .any(|c| c.sha.is_some() && !ps.view.owner.contains_key(&c.path));
+        // Room and visibility only matter for what is sent: no need to ask GitHub otherwise.
+        let sends = changes.iter().any(|c| c.sha.is_some());
         let mut members = Vec::with_capacity(self.members.len());
         for (i, (m, s)) in self.members.iter().zip(&ps.members).enumerate() {
-            let used = if limit.is_some() && new_paths {
-                self.gh.repo_info(&m.full)?.map_or(0, |r| r.size)
+            let used = if limit.is_some() && sends {
+                let info = self.gh.repo_info(&m.full)?.with_context(|| {
+                    format!("{} cannot be read any more: nothing was sent", m.full)
+                })?;
+                // Made public since this folder was linked.
+                require_private(&m.full, &info)?;
+                info.size
             } else {
                 0
             };
@@ -345,21 +360,22 @@ impl<'a> Pool<'a> {
             let name = format!("{}-{n}", p.name);
             let full = format!("{}/{name}", p.owner);
             let description = format!("nubes storage: {} (part {n})", p.name);
-            let branch = match self.gh.create_repo(&name, &description)? {
-                Some(info) => {
-                    self.verified.borrow_mut().insert(full.clone());
-                    eprintln!("created the private repository {full}");
-                    info.default_branch
-                }
+            let made = self.gh.create_repo(&name, &description)?;
+            let created = made.is_some();
+            let info = match made {
+                Some(info) => info,
                 // Another device created it meanwhile (`state` checks it is ours).
-                None => {
-                    self.gh
-                        .repo_info(&full)?
-                        .with_context(|| format!("{full} exists but cannot be read"))?
-                        .default_branch
-                }
+                None => self
+                    .gh
+                    .repo_info(&full)?
+                    .with_context(|| format!("{full} exists but cannot be read"))?,
             };
-            let m = Remote::member(self.gh, &p, n, &branch);
+            require_private(&full, &info)?;
+            if created {
+                self.verified.borrow_mut().insert(full.clone());
+                eprintln!("created the private repository {full}");
+            }
+            let m = Remote::member(self.gh, &p, n, &info.default_branch);
             if self.verified.borrow().contains(&full) {
                 m.ensure_meta(&m.state()?)?;
             }

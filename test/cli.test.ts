@@ -998,6 +998,37 @@ describe.skipIf(!has)("nubes CLI with a pool of repositories", () => {
     expect(fake.files(member(2))["web.txt"]).toBe("edited in the terminal");
   });
 
+  test("a public repository of the pool's name is refused before anything is sent, empty or not", async () => {
+    const a = folder();
+    write(a, "a.txt", "SECRET");
+    fake.addRepo(member(1), { private: false });
+    await expect(nubes(a, ["init", name])).rejects.toThrow(/not a private repository/);
+    fake.push(member(1), { ".nubes/meta.json": JSON.stringify({ format: "nubes", pool: name }) });
+    await expect(nubes(a, ["init", name])).rejects.toThrow(/not a private repository/);
+    expect(existsSync(join(a, ".nubes/config.json"))).toBe(false);
+    fake.setPrivate(member(1), true);
+    await nubes(a, ["init", name]);
+
+    // The next one, when the first is full.
+    await nubes(a, ["sync"]);
+    write(a, "b.txt", "SECRET too");
+    fake.setSize(member(1), 6 * 1024 ** 3);
+    fake.addRepo(member(2), { private: false });
+    await expect(nubes(a, ["sync"])).rejects.toThrow(`${member(2)} is not a private repository`);
+    expect(fake.blobs(member(2))).toEqual([]);
+  });
+
+  test("a repository made public after the folder was linked receives nothing more", async () => {
+    const a = folder();
+    write(a, "a.txt", "one");
+    await nubes(a, ["init", name]);
+    await nubes(a, ["sync"]);
+    fake.setPrivate(member(1), false);
+    write(a, "a.txt", "SECRET edit");
+    await expect(nubes(a, ["sync"])).rejects.toThrow(/not a private repository/);
+    expect(fake.blobs(member(1)).join("\n")).not.toContain("SECRET");
+  });
+
   test("a token that cannot create repositories, and a name already taken, are refused", async () => {
     fake.tokens.add("no-admin");
     fake.noAdmin.add("no-admin");
