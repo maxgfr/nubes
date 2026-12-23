@@ -38,51 +38,6 @@ export async function forgetOffline(): Promise<void> {
   for (const r of erased) if (r.status === "rejected") throw r.reason;
 }
 
-// --- What was never sent, readable here -----------------------------------
-
-/** Something typed or added here that no repository has: only this device can erase or send it. */
-export interface Unsent {
-  kind: "text" | "file";
-  /** Its folder, as {@link linkKey}. */
-  folder: string;
-  path: string;
-}
-
-/**
- * Text not saved and files not sent that this device keeps in clear for
- * encrypted folders: those of `only`, or of every folder but the ones known
- * not to be encrypted.
- */
-export async function unsentInClear(only?: Link): Promise<Unsent[]> {
-  const keys = only
-    ? [draftsKey(only), pendingKey(only)]
-    : [...(await idbKeys("drafts:")), ...(await idbKeys("pending:"))];
-  const out: Unsent[] = [];
-  for (const key of keys) {
-    const at = key.indexOf(":") + 1;
-    const folder = key.slice(at);
-    const tree = only ? undefined : await idbGet<RemoteState>(`tree:${folder}`);
-    if (tree?.encrypted === false) continue;
-    const kind = key.startsWith("drafts:") ? "text" : "file";
-    const kept = (await idbGet<{ path: string }[]>(key)) ?? [];
-    for (const path of new Set(kept.map((k) => k.path))) out.push({ kind, folder, path });
-  }
-  return out;
-}
-
-/** Erases them. Throws when the device refuses: some are still there. */
-export async function eraseUnsent(items: Unsent[]): Promise<void> {
-  const byKey = new Map<string, Set<string>>();
-  for (const { kind, folder, path } of items) {
-    const key = `${kind === "text" ? "drafts" : "pending"}:${folder}`;
-    byKey.set(key, (byKey.get(key) ?? new Set()).add(path));
-  }
-  for (const [key, paths] of byKey)
-    await idbUpdate<{ path: string }[]>(key, (now) =>
-      (now ?? []).filter((k) => !paths.has(k.path)),
-    );
-}
-
 // --- Uploads waiting for the network -------------------------------------
 
 export interface PendingFile {
@@ -103,7 +58,7 @@ interface StoredPending {
   type: string;
 }
 
-const pendingKey = (l: Link) => `pending:${linkKey(l)}`;
+export const pendingKey = (l: Link) => `pending:${linkKey(l)}`;
 
 async function stored(l: Link): Promise<StoredPending[]> {
   return (await idbGet<StoredPending[]>(pendingKey(l)).catch(() => undefined)) ?? [];
@@ -188,7 +143,7 @@ export interface Draft {
   at: number;
 }
 
-const draftsKey = (l: Link) => `drafts:${linkKey(l)}`;
+export const draftsKey = (l: Link) => `drafts:${linkKey(l)}`;
 
 export function loadDrafts(l: Link): Promise<Draft[]> {
   return idbGet<Draft[]>(draftsKey(l)).then(

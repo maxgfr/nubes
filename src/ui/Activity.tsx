@@ -1,4 +1,4 @@
-/** The panels read from the history: activity and recently deleted. Loaded when first opened. */
+/** The panels read from the history: activity, recently deleted, versions of a file. Loaded when first opened. */
 import { useSignal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
 import {
@@ -10,8 +10,17 @@ import {
   recentCommits,
 } from "../changes";
 import type { CommitInfo } from "../github/client";
-import { describeError, remote, remoteState, restoreDeleted } from "../state";
-import { timeAgo } from "./format";
+import {
+  describeError,
+  fetchBlob,
+  remote,
+  remoteState,
+  restoreDeleted,
+  restoreVersion,
+  saveBlob,
+  toast,
+} from "../state";
+import { basename, timeAgo } from "./format";
 import { Modal } from "./Modal";
 
 /** The latest commits, by device ("(from ipad)" in the messages). */
@@ -159,6 +168,93 @@ export function Trash(props: { onClose: () => void }) {
               >
                 Restore
               </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Modal>
+  );
+}
+
+/** The versions of a file. */
+export function History(props: { path: string; onClose: () => void }) {
+  const commits = useSignal<CommitInfo[] | null>(null);
+  const error = useSignal<string | null>(null);
+  const r = remote.value;
+  const current = remoteState.value?.files.get(props.path)?.sha;
+  useEffect(() => {
+    if (!r) return;
+    r.history(props.path)
+      .then((c) => {
+        commits.value = c;
+      })
+      .catch((err) => {
+        error.value = describeError(err);
+      });
+  }, [props.path]);
+  const versionAt = async (c: CommitInfo) => {
+    if (!r) return null;
+    const sha = await r.versionAt(props.path, c.sha);
+    if (!sha) toast(`${basename(props.path)} did not exist in that version`, "error");
+    return sha;
+  };
+  /** Runs a button's action and shows why it failed, if it does. */
+  const attempt = async (fn: () => Promise<void>) => {
+    error.value = null;
+    try {
+      await fn();
+    } catch (err) {
+      error.value = describeError(err);
+    }
+  };
+  return (
+    <Modal title={`History of ${basename(props.path)}`} onClose={props.onClose}>
+      {error.value && (
+        <p class="error" role="alert">
+          {error.value}
+        </p>
+      )}
+      {commits.value === null && !error.value && <p class="muted">Loading…</p>}
+      {commits.value?.length === 0 && <p class="muted">No history yet.</p>}
+      <ul class="history">
+        {commits.value?.map((c, i) => (
+          <li key={c.sha}>
+            <div class="history-main">
+              <span class="history-msg">{c.message.split("\n")[0]}</span>
+              <span class="muted small">
+                {timeAgo(c.date)} · {c.author} · <code>{c.sha.slice(0, 7)}</code>
+              </span>
+            </div>
+            <div class="history-actions">
+              <button
+                type="button"
+                class="btn small"
+                onClick={() =>
+                  attempt(async () => {
+                    const sha = await versionAt(c);
+                    if (sha) saveBlob(await fetchBlob(sha), basename(props.path));
+                  })
+                }
+              >
+                Download
+              </button>
+              {!(i === 0 && current) && (
+                <button
+                  type="button"
+                  class="btn small"
+                  onClick={() =>
+                    attempt(async () => {
+                      const sha = await versionAt(c);
+                      if (sha) {
+                        await restoreVersion(props.path, sha);
+                        props.onClose();
+                      }
+                    })
+                  }
+                >
+                  Restore
+                </button>
+              )}
             </div>
           </li>
         ))}

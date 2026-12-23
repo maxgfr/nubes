@@ -8,11 +8,11 @@ interface DialogProps {
   onClose: () => void;
 }
 
-export function lazyDialog(
-  load: () => Promise<FunctionComponent<DialogProps>>,
-): FunctionComponent<DialogProps> {
-  const loaded = signal<FunctionComponent<DialogProps> | null>(null);
-  return function LazyDialog({ onClose }: DialogProps) {
+export function lazyDialog<P extends DialogProps>(
+  load: () => Promise<FunctionComponent<P>>,
+): FunctionComponent<P> {
+  const loaded = signal<FunctionComponent<P> | null>(null);
+  return function LazyDialog(props: P) {
     useEffect(() => {
       if (loaded.value) return;
       load().then(
@@ -21,11 +21,11 @@ export function lazyDialog(
         },
         () => {
           toast("This panel could not be loaded: check your connection.", "error");
-          onClose();
+          props.onClose();
         },
       );
     }, []);
     const C = loaded.value;
-    return C ? <C onClose={onClose} /> : null;
+    return C ? <C {...props} /> : null;
   };
 }

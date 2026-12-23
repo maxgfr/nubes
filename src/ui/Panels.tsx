@@ -1,7 +1,6 @@
 /** Dialogs and side panels of the explorer. */
 import { useSignal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
-import type { CommitInfo } from "../github/client";
 import {
   clearFinishedUploads,
   describeError,
@@ -14,17 +13,15 @@ import {
   move,
   moveProblem,
   nameProblem,
+  refresh,
   remote,
   remoteState,
-  restoreVersion,
   retryUploads,
-  saveBlob,
   toast,
   toasts,
   uploadSummary,
   uploads,
 } from "../state";
-import { deviceName } from "../store/settings";
 import {
   canSyncFolder,
   hasPermission,
@@ -126,92 +123,6 @@ export function Preview(props: {
           <p class="muted">Loading…</p>
         )}
       </div>
-    </Modal>
-  );
-}
-
-export function History(props: { path: string; onClose: () => void }) {
-  const commits = useSignal<CommitInfo[] | null>(null);
-  const error = useSignal<string | null>(null);
-  const r = remote.value;
-  const current = remoteState.value?.files.get(props.path)?.sha;
-  useEffect(() => {
-    if (!r) return;
-    r.history(props.path)
-      .then((c) => {
-        commits.value = c;
-      })
-      .catch((err) => {
-        error.value = describeError(err);
-      });
-  }, [props.path]);
-  const versionAt = async (c: CommitInfo) => {
-    if (!r) return null;
-    const sha = await r.versionAt(props.path, c.sha);
-    if (!sha) toast(`${basename(props.path)} did not exist in that version`, "error");
-    return sha;
-  };
-  /** Runs a button's action and shows why it failed, if it does. */
-  const attempt = async (fn: () => Promise<void>) => {
-    error.value = null;
-    try {
-      await fn();
-    } catch (err) {
-      error.value = describeError(err);
-    }
-  };
-  return (
-    <Modal title={`History of ${basename(props.path)}`} onClose={props.onClose}>
-      {error.value && (
-        <p class="error" role="alert">
-          {error.value}
-        </p>
-      )}
-      {commits.value === null && !error.value && <p class="muted">Loading…</p>}
-      {commits.value?.length === 0 && <p class="muted">No history yet.</p>}
-      <ul class="history">
-        {commits.value?.map((c, i) => (
-          <li key={c.sha}>
-            <div class="history-main">
-              <span class="history-msg">{c.message.split("\n")[0]}</span>
-              <span class="muted small">
-                {timeAgo(c.date)} · {c.author} · <code>{c.sha.slice(0, 7)}</code>
-              </span>
-            </div>
-            <div class="history-actions">
-              <button
-                type="button"
-                class="btn small"
-                onClick={() =>
-                  attempt(async () => {
-                    const sha = await versionAt(c);
-                    if (sha) saveBlob(await fetchBlob(sha), basename(props.path));
-                  })
-                }
-              >
-                Download
-              </button>
-              {!(i === 0 && current) && (
-                <button
-                  type="button"
-                  class="btn small"
-                  onClick={() =>
-                    attempt(async () => {
-                      const sha = await versionAt(c);
-                      if (sha) {
-                        await restoreVersion(props.path, sha);
-                        props.onClose();
-                      }
-                    })
-                  }
-                >
-                  Restore
-                </button>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
     </Modal>
   );
 }
@@ -416,8 +327,6 @@ export function Toasts() {
 }
 
 const AUTO_MS = 30_000;
-/** Files already reported as too large to upload, during this visit. */
-const reportedTooLarge = new Set<string>();
 
 /** Two-way sync of a local folder (Chromium desktop only). */
 export function FolderSync() {
@@ -441,38 +350,12 @@ export function FolderSync() {
         return;
       }
       status.value = "Reading the repository"; // before the wait: one sync at a time
-      const { syncFolder } = await import("../sync/folder");
-      const res = await syncFolder(r, l, deviceName(), (t) => {
+      const { syncAndTell } = await import("./folderSync");
+      const changed = await syncAndTell(r, l, ask, (t) => {
         status.value = t;
       });
-      const s = res.plan.summary;
-      const n = s.uploads + s.downloads + s.deleteLocal + s.deleteRemote + s.conflicts;
-      const big = res.plan.actions.flatMap((a) =>
-        a.op === "skip" && a.reason === "tooLarge" ? [a.path] : [],
-      );
-      // Automatic runs mention a too-large file once; a manual sync, always.
-      const fresh = big.filter((p) => ask || !reportedTooLarge.has(p));
-      for (const p of big) reportedTooLarge.add(p);
-      if (n > 0 || ask)
-        toast(
-          n === 0
-            ? `${l.name} is up to date`
-            : `${l.name}: ${s.uploads} up, ${s.downloads} down, ${s.deleteLocal + s.deleteRemote} deleted${s.conflicts ? `, ${s.conflicts} conflict copies` : ""}`,
-        );
-      if (fresh.length > 0)
-        toast(
-          `Not uploaded, over GitHub's 100 MB per-file limit: ${fresh.slice(0, 3).map(basename).join(", ")}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ""}`,
-          "error",
-        );
-      if (res.left.length > 0)
-        toast(
-          `Changed while it was being synced, left as it is until the next sync: ${res.left.slice(0, 3).join(", ")}${res.left.length > 3 ? ` and ${res.left.length - 3} more` : ""}`,
-        );
       linked.value = { ...l };
-      if (res.committed || s.downloads > 0) {
-        const { refresh } = await import("../state");
-        await refresh(true);
-      }
+      if (changed) await refresh(true);
     } catch (err) {
       toast(describeError(err), "error");
     } finally {

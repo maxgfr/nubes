@@ -34,7 +34,7 @@ import {
 } from "../state";
 import { isPinned } from "../store/offline";
 import { canPickFolder, capturedName, filesFromDrop, filesFromInput, isAppleTouch } from "./drop";
-import { Editor, MoveTo, NewNote, Thumb, Unlock, Unsaved, Viewer } from "./Feeds";
+import { Editor, MoveTo, NewNote, Thumb, Unlock, Unsaved } from "./Feeds";
 import { dirname, humanSize, kindOf, timeAgo } from "./format";
 import {
   IconActivity,
@@ -60,10 +60,12 @@ import {
 } from "./icons";
 import { lazyDialog } from "./lazy";
 import { listDir, type Row, type SortBy, searchFiles, sortRows, totals } from "./listing";
-import { Confirm, FolderSync, History, NewFolder, Preview, Rename, UploadPanel } from "./Panels";
+import { Confirm, FolderSync, NewFolder, Preview, Rename, UploadPanel } from "./Panels";
 
 const Activity = lazyDialog(() => import("./Activity").then((m) => m.Activity));
 const Trash = lazyDialog(() => import("./Activity").then((m) => m.Trash));
+const History = lazyDialog(() => import("./Activity").then((m) => m.History));
+const Viewer = lazyDialog(() => import("./Viewer").then((m) => m.Viewer));
 const Settings = lazyDialog(() => import("./SettingsPanel").then((m) => m.Settings));
 
 /** Rows drawn at once: a folder of thousands of files stays quick to open and to search. */

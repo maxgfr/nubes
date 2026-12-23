@@ -28,11 +28,9 @@ import {
   type Draft,
   type DraftEdit,
   dropPending,
-  eraseUnsent,
   forgetOffline,
   inRounds,
   isPinned,
-  linkKey,
   loadDrafts,
   loadPins,
   loadSnapshot,
@@ -41,8 +39,6 @@ import {
   savePins,
   saveSnapshot,
   syncPinCache,
-  type Unsent,
-  unsentInClear,
 } from "./store/offline";
 import {
   deviceName,
@@ -450,44 +446,6 @@ export async function keepText(
   } finally {
     storingText = false;
   }
-}
-
-/**
- * What was typed or added here for encrypted folders and never sent: it is on
- * this device, readable without the passphrase. Of the current folder, or of
- * `every` folder this device opened (on sign-out). When the device cannot
- * tell, what this page knows of.
- */
-export async function readableHere(every = false): Promise<Unsent[]> {
-  const l = link.value;
-  const encrypted = !!l && (remoteState.value?.encrypted ?? l.encrypted ?? false);
-  const shown = (l && encrypted ? unsaved.value : []).map(
-    (d): Unsent => ({ kind: "text", folder: linkKey(l as Link), path: d.path }),
-  );
-  if (!every && !encrypted) return [];
-  const stored = await unsentInClear(every ? undefined : (l ?? undefined)).catch(() => []);
-  // The current folder is known better than its last listing is.
-  const mine = l ? linkKey(l) : null;
-  const all = [...shown, ...stored.filter((u) => u.folder !== mine || encrypted)];
-  return [...new Map(all.map((u) => [`${u.kind}:${u.folder}:${u.path}`, u])).values()];
-}
-
-/** The folder of `u` when it is not the one shown now, in words. */
-export function elsewhere(u: Unsent): string | null {
-  const l = link.value;
-  return l && u.folder === linkKey(l) ? null : (u.folder.split("#")[0] ?? null);
-}
-
-/** Erases them. Throws when the device refuses: some are still there. */
-export async function eraseHere(items: Unsent[]): Promise<void> {
-  await eraseUnsent(items);
-  const l = link.value;
-  if (!l) return;
-  const [texts, files] = await Promise.all([loadDrafts(l), pendingFiles(l)]);
-  if (link.value !== l) return;
-  unsaved.value = texts;
-  pendingCount.value = files.length;
-  if (files.length === 0) uploads.value = uploads.value.filter((u) => u.status !== "pending");
 }
 
 /** Closing or reloading the page now would lose something. */

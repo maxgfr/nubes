@@ -5,20 +5,17 @@ import type { MemberSize } from "../github/pool";
 import {
   chooseRepo,
   describeError,
-  elsewhere,
-  eraseHere,
   link,
   locked,
   lockFolder,
-  readableHere,
   remote,
   remoteState,
   sending,
   session,
   signOut,
 } from "../state";
-import type { Unsent } from "../store/offline";
 import { deviceName, setDeviceName } from "../store/settings";
+import { elsewhere, eraseHere, readableHere, type Unsent } from "../unsent";
 import { humanSize } from "./format";
 import { Modal } from "./Modal";
 

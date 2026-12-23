@@ -48,6 +48,7 @@ const { addPending, changeDrafts, dropPending, loadDrafts, pendingFiles } = awai
   "./store/offline"
 );
 const state = await import("./state");
+const unsent = await import("./unsent");
 
 beforeAll(() => {
   loadEngineSync(readFileSync(join(import.meta.dir, "engine/pkg/nubes_engine_bg.wasm")));
@@ -689,14 +690,14 @@ describe("signing out", () => {
     // Of a folder that is not encrypted: not asked about.
     await changeDrafts(LINK, [draft("plain.md")]);
 
-    expect(await state.readableHere()).toEqual([]);
-    const items = await state.readableHere(true);
-    expect(items.map((u) => [u.kind, u.path, state.elsewhere(u)])).toEqual([
+    expect(await unsent.readableHere()).toEqual([]);
+    const items = await unsent.readableHere(true);
+    expect(items.map((u) => [u.kind, u.path, unsent.elsewhere(u)])).toEqual([
       ["text", "day.md", "octo/diary"],
       ["file", "scan.pdf", "octo/diary"],
     ]);
-    await state.eraseHere(items);
-    expect(await state.readableHere(true)).toEqual([]);
+    await unsent.eraseHere(items);
+    expect(await unsent.readableHere(true)).toEqual([]);
     expect((await loadDrafts(LINK)).map((d) => d.path)).toEqual(["plain.md"]);
   });
 
@@ -704,11 +705,11 @@ describe("signing out", () => {
     await state.refresh(true);
     state.remoteState.value = { ...(state.remoteState.value as object), encrypted: true } as never;
     await queue({ "scan.pdf": "S" });
-    const items = await state.readableHere();
-    expect(items.map((u) => [u.kind, u.path, state.elsewhere(u)])).toEqual([
+    const items = await unsent.readableHere();
+    expect(items.map((u) => [u.kind, u.path, unsent.elsewhere(u)])).toEqual([
       ["file", "scan.pdf", null],
     ]);
-    await state.eraseHere(items);
+    await unsent.eraseHere(items);
     expect(await queued()).toEqual([]);
     expect(state.pendingCount.value).toBe(0);
   });
