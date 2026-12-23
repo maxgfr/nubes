@@ -1,6 +1,6 @@
 /** Sign in with a fine-grained token, then name the folder (or pick a repository). */
 import { useSignal } from "@preact/signals";
-import { describeError, signIn } from "../state";
+import { describeError, signedOutBecause, signIn } from "../state";
 import { TOKEN_URL } from "../store/settings";
 import { IconCloud } from "./icons";
 
@@ -9,6 +9,8 @@ export function SignIn() {
   const remember = useSignal(true);
   const error = useSignal<string | null>(null);
   const pending = useSignal(false);
+  // Why the session ended by itself: a message that goes away would leave a bare form.
+  const why = error.value ?? signedOutBecause.value;
   const submit = async (e: Event) => {
     e.preventDefault();
     if (!token.value.trim()) return;
@@ -65,9 +67,9 @@ export function SignIn() {
           />
           Stay signed in on this device
         </label>
-        {error.value && (
+        {why && (
           <p class="error" role="alert">
-            {error.value}
+            {why}
           </p>
         )}
         <button class="btn primary" type="submit" disabled={pending.value || !token.value.trim()}>

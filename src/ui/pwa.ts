@@ -9,7 +9,8 @@ import { trustedScriptUrl } from "../security";
 export const updateReady = signal(false);
 let waiting: ServiceWorker | null = null;
 
-export function registerServiceWorker(): void {
+/** `busy`: a reload now would lose something (this page then keeps the banner instead). */
+export function registerServiceWorker(busy: () => boolean): void {
   if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
   if (location.hostname === "localhost" && new URLSearchParams(location.search).has("nosw")) return;
   const url = trustedScriptUrl(new URL("./sw.js", location.href).href) as string;
@@ -34,13 +35,14 @@ export function registerServiceWorker(): void {
     .catch(() => {});
   let reloading = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (reloading || !waiting) return;
+    // Another tab may have accepted the new version while this one uploads.
+    if (reloading || !waiting || busy()) return;
     reloading = true;
     location.reload();
   });
 }
 
 export function applyUpdate(): void {
-  if (waiting) waiting.postMessage({ type: "skip-waiting" });
+  if (waiting?.state === "installed") waiting.postMessage({ type: "skip-waiting" });
   else location.reload();
 }

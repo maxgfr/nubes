@@ -9,9 +9,14 @@ function db(): Promise<IDBDatabase> {
   dbp ??= new Promise((resolve, reject) => {
     const req = indexedDB.open(DB, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      // The browser closed it (Safari does after a while in the background): opened again when needed.
+      req.result.onclose = () => (dbp = undefined);
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error);
   });
+  dbp.catch(() => (dbp = undefined));
   return dbp;
 }
 

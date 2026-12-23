@@ -23,10 +23,13 @@ import { DEFAULT_MAX_SIZE, Pool } from "./github/pool";
 import type { RemoteState } from "./github/repo";
 import {
   addPending,
+  changeDrafts,
   clearPinCache,
+  type Draft,
   dropPending,
   forgetOffline,
   isPinned,
+  loadDrafts,
   loadPins,
   loadSnapshot,
   pendingFiles,
@@ -50,7 +53,7 @@ import {
 } from "./store/settings";
 import { stamp } from "./sync/link";
 import { basename, joinPath } from "./ui/format";
-import { filesUnder } from "./ui/listing";
+import { filesUnder, parentsOf } from "./ui/listing";
 
 export const POLL_MS = 30_000;
 
@@ -77,7 +80,13 @@ export interface UploadItem {
   size: number;
   status: UploadStatus;
   note?: string;
+  /** It failed, and this page still has the file: it can be sent again. */
+  retry?: boolean;
 }
+
+/** Nothing more happens to these on their own. */
+const SETTLED = new Set<UploadStatus>(["done", "unchanged", "skipped", "pending", "error"]);
+export const isActive = (u: UploadItem) => !SETTLED.has(u.status);
 
 export interface Toast {
   id: number;
@@ -95,8 +104,16 @@ export const cwd = signal("");
 /** Folders created in the UI that hold no file yet (git has no empty folders). */
 export const draftDirs = signal<Set<string>>(new Set());
 export const uploads = signal<UploadItem[]>([]);
+/** Files are on their way: closing the page would stop them. */
+export const sending = computed(() => uploads.value.some(isActive));
+/** Text typed in the editor and not saved to the repository, kept on this device. */
+export const unsaved = signal<Draft[]>([]);
 export const toasts = signal<Toast[]>([]);
 export const busy = signal<string | null>(null);
+/** Why the last check of the repository failed, null when it went well. */
+export const checkError = signal<string | null>(null);
+/** Why the session ended by itself, shown on the sign-in page. */
+export const signedOutBecause = signal<string | null>(null);
 /** Files added offline, waiting for the network. */
 export const pendingCount = signal(0);
 /** Folders of the current link kept offline ("" for everything). */
@@ -220,7 +237,14 @@ export function dismissToast(id: number): void {
   toasts.value = toasts.value.filter((t) => t.id !== id);
 }
 
+/** GitHub refuses requests for a while: the next ones would be refused too. */
+const isRateLimit = (err: unknown) =>
+  err instanceof GitHubError &&
+  (err.status === 429 || (err.status === 403 && /rate limit|abuse/i.test(err.message)));
+
 export function describeError(err: unknown): string {
+  if (isRateLimit(err))
+    return "GitHub asks to wait: too many requests with this token. Try again in a few minutes.";
   if (err instanceof GitHubError) {
     if (err.status === 401) return "GitHub refused the token (expired or revoked). Sign in again.";
     if (err.status === 403 && /cannot create the repository/.test(err.message))
@@ -236,7 +260,10 @@ export function describeError(err: unknown): string {
 
 function fail(err: unknown): void {
   toast(describeError(err), "error");
-  if (err instanceof GitHubError && err.status === 401) void signOut();
+  if (err instanceof GitHubError && err.status === 401) {
+    signedOutBecause.value = describeError(err);
+    void signOut();
+  }
 }
 
 // --- Session -------------------------------------------------------------
@@ -246,11 +273,15 @@ export async function signIn(token: string, remember: boolean): Promise<void> {
   const gh = new GitHub(token.trim());
   const login = await gh.user();
   saveToken(token.trim(), remember);
+  signedOutBecause.value = null;
   session.value = { gh, login };
   void loadEngine();
   // Back after a sign-out: the folder is still linked, read it now (not at the next poll).
   const l = link.value;
-  if (l) void restoreKey(l).then(() => refresh(true));
+  if (l) {
+    void readUnsaved(l);
+    void restoreKey(l).then(() => refresh(true));
+  }
 }
 
 /** Restores the session saved on this device, if any. */
@@ -259,6 +290,7 @@ export async function resume(): Promise<void> {
   if (!saved) return;
   const l = link.value;
   if (l) void pendingFiles(l).then((p) => (pendingCount.value = p.length));
+  if (l) void readUnsaved(l);
   if (l) await restoreKey(l);
   if (l && globalThis.navigator?.onLine === false) {
     // Offline: open the folder as last seen; the login is read once back online.
@@ -293,11 +325,15 @@ export async function signOut(): Promise<void> {
     session.value = null;
     remoteState.value = null;
     cwd.value = "";
+    unsaved.value = [];
+    checkError.value = null;
   });
 }
 
 export async function chooseRepo(next: Link | null): Promise<void> {
   saveLink(next);
+  // Files of the folder left behind are never sent to the next one.
+  failedFiles.clear();
   batch(() => {
     link.value = next;
     remoteState.value = null;
@@ -305,67 +341,153 @@ export async function chooseRepo(next: Link | null): Promise<void> {
     draftDirs.value = new Set();
     pins.value = next ? loadPins(next) : [];
     pendingCount.value = 0;
+    uploads.value = [];
+    unsaved.value = [];
+    checkError.value = null;
   });
   if (next) {
+    void readUnsaved(next);
     pendingCount.value = (await pendingFiles(next)).length;
     await restoreKey(next);
     await refresh(true);
   }
 }
 
+// --- Text not saved yet --------------------------------------------------
+
+async function readUnsaved(l: Link): Promise<void> {
+  const list = await loadDrafts(l);
+  if (link.value === l) unsaved.value = list;
+}
+
+const textEdits = new Map<string, Draft | null>();
+let storingText = false;
+let textLeft = false;
+/** The text being typed could not be stored: closing the page would lose it. */
+let textAtRisk = false;
+
+/**
+ * Keeps on this device what is typed over `path`, until it is saved or
+ * discarded (`draft` null). One write at a time; the latest text wins.
+ */
+export async function keepText(
+  path: string,
+  draft: { baseSha: string | null; text: string } | null,
+): Promise<void> {
+  const l = link.value;
+  if (!l) return;
+  textLeft = draft !== null;
+  textEdits.set(path, draft && { path, ...draft, at: Date.now() });
+  if (storingText) return;
+  storingText = true;
+  try {
+    while (textEdits.size > 0) {
+      const edits = [...textEdits];
+      textEdits.clear();
+      const list = await changeDrafts(l, edits);
+      textAtRisk = false;
+      if (link.value === l) unsaved.value = list;
+    }
+  } catch {
+    textEdits.clear();
+    if (textLeft && !textAtRisk)
+      toast("This device cannot keep your text: save it before you leave this page.", "error");
+    textAtRisk = textLeft;
+  } finally {
+    storingText = false;
+  }
+}
+
+/** Closing or reloading the page now would lose something. */
+export const wouldLose = () => sending.value || textAtRisk || storingText;
+
 // --- Reading -------------------------------------------------------------
 
-let refreshing: Promise<void> | null = null;
+interface Reading {
+  gh: GitHub | undefined;
+  link: Link | null;
+  done: Promise<void>;
+}
+let refreshing: Reading | null = null;
 
 /**
  * Re-reads the branch. Unless `force`, only one request (the branch head)
  * is spent when nothing changed.
  */
 export function refresh(force = false): Promise<void> {
-  refreshing ??= (async () => {
-    const r = remote.value;
-    if (!r) return;
-    loading.value = true;
-    try {
-      // The last tree seen, at once (offline, or while the network answers).
-      const l = link.value;
-      if (!remoteState.value && l) {
-        const saved = await loadSnapshot(l);
-        if (saved && !remoteState.value && link.value === l) remoteState.value = saved;
-      }
-      const current = remoteState.value;
-      if (!force && current) {
-        const head = await r.head();
-        if (head === current.head) {
-          lastChecked.value = Date.now();
-          online.value = true;
-          return;
-        }
-      }
-      const s = await r.state();
-      batch(() => {
-        remoteState.value = s;
-        lastChecked.value = Date.now();
-        online.value = true;
-      });
-      if (l && link.value === l) {
-        if (s.encrypted && !l.encrypted) {
-          l.encrypted = true;
-          saveLink(l);
-        }
-        void saveSnapshot(l, s);
-      }
-      void updatePins();
-      if (pendingCount.value > 0) void flushPending();
-    } catch (err) {
-      if (err instanceof TypeError) online.value = false;
-      else fail(err);
-    } finally {
+  const r = remote.value;
+  const l = link.value;
+  const gh = session.value?.gh;
+  if (!r) return Promise.resolve();
+  if (refreshing && refreshing.link === l && refreshing.gh === gh) return refreshing.done;
+  // The answer for a folder (or a session) left meanwhile is not shown under the next one.
+  const current = () => link.value === l && session.value?.gh === gh;
+  const mine: Reading = {
+    gh,
+    link: l,
+    done: read(r, l, force, current).finally(() => {
+      if (refreshing !== mine) return;
       loading.value = false;
       refreshing = null;
+    }),
+  };
+  refreshing = mine;
+  loading.value = true;
+  return mine.done;
+}
+
+async function read(
+  r: Pool,
+  l: Link | null,
+  force: boolean,
+  current: () => boolean,
+): Promise<void> {
+  try {
+    // The last tree seen, at once (offline, or while the network answers).
+    if (!remoteState.value && l) {
+      const saved = await loadSnapshot(l);
+      if (saved && !remoteState.value && current()) remoteState.value = saved;
     }
-  })();
-  return refreshing;
+    const seen = remoteState.value;
+    if (!force && seen) {
+      const head = await r.head();
+      if (!current()) return;
+      if (head === seen.head) {
+        lastChecked.value = Date.now();
+        online.value = true;
+        checkError.value = null;
+        return;
+      }
+    }
+    const s = await r.state();
+    if (!current()) return;
+    batch(() => {
+      remoteState.value = s;
+      lastChecked.value = Date.now();
+      online.value = true;
+      checkError.value = null;
+    });
+    if (l) {
+      if (s.encrypted && !l.encrypted) {
+        l.encrypted = true;
+        saveLink(l);
+      }
+      void saveSnapshot(l, s);
+    }
+    void updatePins();
+    if (pendingCount.value > 0) void flushPending();
+  } catch (err) {
+    if (!current()) return;
+    if (err instanceof TypeError) {
+      online.value = false;
+      return;
+    }
+    // A check every 30 seconds says the same thing once; the badge keeps saying it.
+    const text = describeError(err);
+    const known = !force && checkError.value === text;
+    checkError.value = text;
+    if (!known) fail(err);
+  }
 }
 
 /** Polls the branch while the page is visible; re-checks on focus and when back online. */
@@ -379,6 +501,7 @@ export function startPolling(): () => void {
     online.value = true;
     tick();
     void flushPending();
+    void updatePins();
     const s = session.value;
     // Opened offline: the login is still unknown.
     if (s && !s.login)
@@ -390,16 +513,21 @@ export function startPolling(): () => void {
   const onOffline = () => {
     online.value = false;
   };
+  const onLeave = (e: BeforeUnloadEvent) => {
+    if (wouldLose()) e.preventDefault();
+  };
   document.addEventListener("visibilitychange", onVisible);
   window.addEventListener("focus", onVisible);
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
+  window.addEventListener("beforeunload", onLeave);
   return () => {
     clearInterval(timer);
     document.removeEventListener("visibilitychange", onVisible);
     window.removeEventListener("focus", onVisible);
     window.removeEventListener("online", onOnline);
     window.removeEventListener("offline", onOffline);
+    window.removeEventListener("beforeunload", onLeave);
   };
 }
 
@@ -441,12 +569,23 @@ async function ignoreText(s: RemoteState): Promise<string> {
 // --- Writing -------------------------------------------------------------
 
 let queue: Promise<unknown> = Promise.resolve();
+/** The folder the running change was asked for. */
+let changing: Link | null = null;
+
+/** A change asked for one folder never lands in another opened meanwhile. */
+function sameFolder(): void {
+  if (link.value !== changing)
+    throw new Error("Another folder was opened meanwhile: this change was not made.");
+}
 
 /** Runs repository changes one after another. */
 function serial<T>(label: string, fn: () => Promise<T>): Promise<T | undefined> {
+  const l = link.value;
   const run = queue.then(async () => {
     busy.value = label;
+    changing = l;
     try {
+      sameFolder();
       return await fn();
     } catch (err) {
       fail(err);
@@ -478,8 +617,11 @@ async function commit(
   await r.apply(async (s) => {
     const changes = await build(s);
     changed = changes.length > 0;
+    sameFolder();
     return changes;
   }, msg);
+  // A check begun before this commit would not show it.
+  await refreshing?.done;
   await refresh(true);
   return changed;
 }
@@ -491,9 +633,19 @@ function setUpload(id: number, patch: Partial<UploadItem>): void {
 }
 
 export function clearFinishedUploads(): void {
-  uploads.value = uploads.value.filter(
-    (u) => !["done", "unchanged", "skipped", "error", "pending"].includes(u.status),
-  );
+  uploads.value = uploads.value.filter(isActive);
+  failedFiles.clear();
+}
+
+/** Files whose upload failed, by row: still in this page, sent again on request. */
+const failedFiles = new Map<number, { path: string; file: Blob }>();
+
+/** Sends again the files that failed, where they were going. */
+export function retryUploads(): Promise<void> {
+  const again = [...failedFiles.values()];
+  uploads.value = uploads.value.filter((u) => !failedFiles.has(u.id));
+  failedFiles.clear();
+  return again.length > 0 ? uploadNow(again, "", false).then(() => undefined) : Promise.resolve();
 }
 
 export interface PickedFile {
@@ -505,13 +657,13 @@ export interface PickedFile {
 type Picked = UploadItem & { file: Blob };
 
 /** Keeps files for later (IndexedDB) and shows them as waiting. */
-async function queueOffline(items: Picked[]): Promise<void> {
-  const l = link.value;
+async function queueOffline(l: Link | null, items: Picked[]): Promise<void> {
   if (!l || items.length === 0) return;
-  pendingCount.value = await addPending(
+  const n = await addPending(
     l,
     items.map((i) => ({ path: i.path, file: i.file })),
   );
+  if (link.value === l) pendingCount.value = n;
   showWaiting(items);
 }
 
@@ -553,16 +705,19 @@ function uploadNow(
   /** Files with nothing left to do (see above). */
   const finished = new Set<number>();
   const label = `Uploading ${items.length} file${items.length === 1 ? "" : "s"}`;
+  const l = link.value;
   // Already kept on this device when they come from the queue.
   const wait = async (waiting: Picked[]) =>
-    fromQueue ? showWaiting(waiting) : queueOffline(waiting);
-  const failed = (id: number, err: unknown) => {
-    final.add(id);
+    fromQueue ? showWaiting(waiting) : queueOffline(l, waiting);
+  const failed = (it: Picked, err: unknown) => {
+    final.add(it.id);
     const note = describeError(err);
-    setUpload(id, {
-      status: "error",
-      note: fromQueue ? `${note} (kept on this device)` : note,
-    });
+    if (fromQueue) {
+      setUpload(it.id, { status: "error", note: `${note} (kept on this device)` });
+      return;
+    }
+    if (link.value === l) failedFiles.set(it.id, { path: it.path, file: it.file });
+    setUpload(it.id, { status: "error", note, retry: true });
   };
   return serial(label, async () => {
     try {
@@ -576,7 +731,7 @@ function uploadNow(
       }
     } catch (err) {
       // Shown on every file it stopped (and as a toast, by `serial`).
-      for (const it of items) if (!final.has(it.id)) failed(it.id, err);
+      for (const it of items) if (!final.has(it.id)) failed(it, err);
       throw err;
     }
   }).then(() => items.map((it) => finished.has(it.id)));
@@ -595,6 +750,9 @@ function uploadNow(
     }
     const ignore = new Ignore(await ignoreText(s));
     const ready: (TreeChange & { id: number })[] = [];
+    const folders = new Set([...s.files.keys()].flatMap(parentsOf));
+    /** GitHub asked to wait: the files left are not even tried. */
+    let refused: unknown = null;
     let next = 0;
     /** Nothing left to do for this file: the repository has it, or refuses it for good. */
     const settle = (id: number, patch: Partial<UploadItem>) => {
@@ -605,6 +763,10 @@ function uploadNow(
     const worker = async () => {
       while (next < items.length) {
         const it = items[next++] as Picked;
+        if (refused) {
+          failed(it, refused);
+          continue;
+        }
         try {
           if (!isSafePath(it.path)) {
             settle(it.id, { status: "error", note: "invalid name" });
@@ -618,6 +780,10 @@ function uploadNow(
             settle(it.id, { status: "error", note: "over GitHub's 100 MB limit" });
             continue;
           }
+          // Git would put the file in place of the whole folder, or the folder in place of the file.
+          const file = parentsOf(it.path).find((d) => s.files.has(d));
+          if (file) throw new Error(`“${file}” is a file here, not a folder`);
+          if (folders.has(it.path)) throw new Error("a folder has this name");
           setUpload(it.id, { status: "hashing" });
           const sha = await blobShaOf(it.file);
           const existing = s.files.get(it.path);
@@ -635,7 +801,8 @@ function uploadNow(
           // The network went away: the whole batch waits for it.
           if (err instanceof TypeError) throw err;
           // Not sent: it stays queued if it was (GitHub may take it next time).
-          failed(it.id, err);
+          if (isRateLimit(err)) refused = err;
+          failed(it, err);
         }
       }
     };
@@ -655,7 +822,11 @@ function uploadNow(
           .map(({ path, sha, mode }) => ({ path, sha, ...(mode ? { mode } : {}) })),
       message({ added, updated: ready.length - added }),
     );
-    for (const c of ready) settle(c.id, { status: "done" });
+    for (const c of ready)
+      settle(c.id, {
+        status: "done",
+        ...(s.files.has(c.path) ? { note: "new version, the old one is in its history" } : {}),
+      });
     const dirs = new Set(draftDirs.value);
     for (const c of ready) for (const d of dirs) if (c.path.startsWith(`${d}/`)) dirs.delete(d);
     draftDirs.value = dirs;
@@ -675,6 +846,8 @@ export async function flushPending(): Promise<void> {
   flushing = true;
   try {
     const list = await pendingFiles(l);
+    // Another folder was opened meanwhile: these files are not for it.
+    if (link.value !== l) return;
     pendingCount.value = list.length;
     if (list.length === 0) return;
     // The new rows of this upload replace the waiting ones.
@@ -703,22 +876,25 @@ export function setPinned(dir: string, on: boolean): void {
   savePins(l, next);
   // Asks the browser not to evict the offline copies (Safari would after weeks unused).
   if (on) void globalThis.navigator?.storage?.persist?.().catch(() => false);
-  void updatePins();
   const name = dir ? basename(dir) : "Everything";
-  toast(on ? `${name} is kept on this device` : `${name} is no longer kept offline`);
+  // Said once it is true: a big folder takes a while, and the network can go away.
+  void updatePins().then((stored) => {
+    if (on && stored) toast(`${name} is kept on this device`);
+  });
+  if (!on) toast(`${name} is no longer kept offline`);
 }
 
 let pinning = false;
 let pinAgain = false;
 
-/** Brings the offline copies in line with the pinned folders and the current tree. */
-export async function updatePins(): Promise<void> {
+/** Brings the offline copies in line with the pinned folders and the current tree; whether they are. */
+export async function updatePins(): Promise<boolean> {
   const l = link.value;
   // A locked folder's files cannot be read yet: they are kept once it is unlocked.
-  if (!l || locked.value || remoteState.value?.locked) return;
+  if (!l || locked.value || remoteState.value?.locked) return false;
   if (pinning) {
     pinAgain = true;
-    return;
+    return false;
   }
   pinning = true;
   try {
@@ -741,8 +917,11 @@ export async function updatePins(): Promise<void> {
         },
       );
     } while (pinAgain);
+    return true;
   } catch (err) {
     if (!(err instanceof TypeError)) fail(err);
+    else toast("The network went away: not everything is kept on this device yet.", "error");
+    return false;
   } finally {
     pinning = false;
     pinStatus.value = null;
@@ -772,11 +951,59 @@ export function remove(paths: string[]): Promise<void> {
   }).then(() => undefined);
 }
 
+/** What stops `path` from being created on state `s`, in words; null if nothing does. */
+export function nameProblem(s: RemoteState | null, path: string): string | null {
+  if (!isSafePathLoose(path)) return `“${path}” is not a valid name`;
+  const file = parentsOf(path).find((d) => s?.files.has(d));
+  return file ? `“${file}” is a file, not a folder` : null;
+}
+
+/** The changes that move several items, each to its new path. */
+function movesOn(s: RemoteState, moves: [string, string][]): TreeChange[] {
+  const taken = new Set<string>();
+  return moves.flatMap(([from, to]) => {
+    if (taken.has(to))
+      throw new Error(
+        `Two of these items are named ${basename(to)}: move them to different folders`,
+      );
+    taken.add(to);
+    return moveChanges(s, from, to);
+  });
+}
+
+const into = (paths: string[], dir: string): [string, string][] =>
+  paths
+    .map((p): [string, string] => [p, joinPath(dir, basename(p))])
+    .filter(([from, to]) => from !== to);
+
+/** Why moving `from` to `to` would be refused now, before the dialog closes on what was typed. */
+export function moveProblem(from: string, to: string): string | null {
+  return problemOf([[from, to]]);
+}
+
+/** Same for `moveInto`. */
+export function moveIntoProblem(paths: string[], dir: string): string | null {
+  const moves = into(paths, dir);
+  return moves.length === 0 ? "They are already in that folder." : problemOf(moves);
+}
+
+function problemOf(moves: [string, string][]): string | null {
+  const s = remoteState.value;
+  if (!s) return null;
+  try {
+    movesOn(s, moves);
+    return null;
+  } catch (err) {
+    return describeError(err);
+  }
+}
+
 /** The changes that move `from` (a file or folder) to `to`, on state `s`. */
 function moveChanges(s: RemoteState, from: string, to: string): TreeChange[] {
-  if (!isSafePathLoose(to)) throw new Error(`“${to}” is not a valid name`);
   if (to === from || to.startsWith(`${from}/`))
     throw new Error(`${basename(from)} cannot go inside itself`);
+  const problem = nameProblem(s, to);
+  if (problem) throw new Error(problem);
   const src = filesUnder(s.files, from);
   if (src.length === 0) throw new Error(`${basename(from)} no longer exists`);
   if (filesUnder(s.files, to).length > 0) throw new Error(`${to} already exists`);
@@ -802,12 +1029,10 @@ export function move(from: string, to: string): Promise<void> {
 /** Moves files and folders into `dir` ("" for the top folder), in one commit. */
 export function moveInto(paths: string[], dir: string): Promise<void> {
   return serial("Moving", async () => {
-    const moving = paths.filter(
-      (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "") !== dir,
-    );
+    const moving = into(paths, dir);
     if (moving.length === 0) return;
     await commit(
-      (s) => moving.flatMap((p) => moveChanges(s, p, joinPath(dir, basename(p)))),
+      (s) => movesOn(s, moving),
       `nubes: move ${moving.length} item${moving.length === 1 ? "" : "s"} to ${dir || "the top folder"} (from ${deviceName()})`,
     );
     toast(
@@ -896,7 +1121,9 @@ export function restoreVersion(path: string, sha: string): Promise<void> {
 
 function isSafePathLoose(p: string): boolean {
   return (
-    p.length > 0 && !p.startsWith("/") && p.split("/").every((c) => c && c !== "." && c !== "..")
+    !p.includes("\\") &&
+    !p.includes("\0") &&
+    p.split("/").every((c) => c && c !== "." && c !== "..")
   );
 }
 

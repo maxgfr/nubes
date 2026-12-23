@@ -2,28 +2,27 @@
 import { useSignal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
 import type { CommitInfo } from "../github/client";
-import type { MemberSize } from "../github/pool";
 import {
-  chooseRepo,
   clearFinishedUploads,
   describeError,
   dismissToast,
+  downloadFile,
   fetchBlob,
-  link,
+  isActive,
   locked,
-  lockFolder,
   move,
+  moveProblem,
+  nameProblem,
   remote,
   remoteState,
   restoreVersion,
+  retryUploads,
   saveBlob,
-  session,
-  signOut,
   toast,
   toasts,
   uploads,
 } from "../state";
-import { deviceName, setDeviceName } from "../store/settings";
+import { deviceName } from "../store/settings";
 import {
   canSyncFolder,
   hasPermission,
@@ -46,11 +45,13 @@ export function Preview(props: {
 }) {
   const f = remoteState.value?.files.get(props.path);
   const url = useSignal<string | null>(null);
-  const text = useSignal<string | null>(null);
+  /** With the version it belongs to: a change made elsewhere can arrive while this is open. */
+  const loaded = useSignal<{ sha: string; text: string } | null>(null);
   const error = useSignal<string | null>(null);
   const kind = kindOf(props.path);
   useEffect(() => {
     if (!f) return;
+    error.value = null;
     let objectUrl: string | null = null;
     let cancelled = false;
     (async () => {
@@ -59,7 +60,7 @@ export function Preview(props: {
         if (kind === "text") {
           if (f.size > 2 * 1024 * 1024) return;
           const t = await (await fetchBlob(f.sha)).text();
-          if (!cancelled) text.value = t;
+          if (!cancelled) loaded.value = { sha: f.sha, text: t };
           return;
         }
         const blob = await fetchBlob(f.sha, mimeOf(props.path));
@@ -67,7 +68,7 @@ export function Preview(props: {
         objectUrl = URL.createObjectURL(blob);
         url.value = objectUrl;
       } catch (err) {
-        error.value = describeError(err);
+        if (!cancelled) error.value = describeError(err);
       }
     })();
     return () => {
@@ -76,7 +77,7 @@ export function Preview(props: {
     };
   }, [f?.sha]);
   if (!f) return null;
-  const download = async () => saveBlob(await fetchBlob(f.sha), basename(props.path));
+  const text = loaded.value?.sha === f.sha ? loaded.value.text : null;
   return (
     <Modal
       title={basename(props.path)}
@@ -84,19 +85,15 @@ export function Preview(props: {
       onClose={props.onClose}
       actions={
         <div class="modal-actions">
-          {props.onEdit && kind === "text" && text.value !== null && (
-            <button
-              type="button"
-              class="btn ghost"
-              onClick={() => props.onEdit?.(text.value ?? "", f.sha)}
-            >
+          {props.onEdit && kind === "text" && text !== null && (
+            <button type="button" class="btn ghost" onClick={() => props.onEdit?.(text, f.sha)}>
               <IconPencil /> Edit
             </button>
           )}
           <button type="button" class="btn ghost" onClick={props.onHistory}>
             <IconHistory /> History
           </button>
-          <button type="button" class="btn" onClick={download}>
+          <button type="button" class="btn" onClick={() => void downloadFile(props.path)}>
             <IconDownload /> Download
           </button>
         </div>
@@ -119,8 +116,8 @@ export function Preview(props: {
         ) : kind === "audio" && url.value ? (
           // biome-ignore lint/a11y/useMediaCaption: user files have no captions
           <audio src={url.value} controls />
-        ) : kind === "text" && text.value !== null ? (
-          <pre>{text.value}</pre>
+        ) : kind === "text" && text !== null ? (
+          <pre>{text}</pre>
         ) : kind === "other" || (kind === "text" && f.size > 2 * 1024 * 1024) ? (
           <p class="muted">No preview for this file. Download it to open it.</p>
         ) : (
@@ -152,9 +149,22 @@ export function History(props: { path: string; onClose: () => void }) {
     if (!sha) toast(`${basename(props.path)} did not exist in that version`, "error");
     return sha;
   };
+  /** Runs a button's action and shows why it failed, if it does. */
+  const attempt = async (fn: () => Promise<void>) => {
+    error.value = null;
+    try {
+      await fn();
+    } catch (err) {
+      error.value = describeError(err);
+    }
+  };
   return (
     <Modal title={`History of ${basename(props.path)}`} onClose={props.onClose}>
-      {error.value && <p class="error">{error.value}</p>}
+      {error.value && (
+        <p class="error" role="alert">
+          {error.value}
+        </p>
+      )}
       {commits.value === null && !error.value && <p class="muted">Loading…</p>}
       {commits.value?.length === 0 && <p class="muted">No history yet.</p>}
       <ul class="history">
@@ -170,10 +180,12 @@ export function History(props: { path: string; onClose: () => void }) {
               <button
                 type="button"
                 class="btn small"
-                onClick={async () => {
-                  const sha = await versionAt(c);
-                  if (sha) saveBlob(await fetchBlob(sha), basename(props.path));
-                }}
+                onClick={() =>
+                  attempt(async () => {
+                    const sha = await versionAt(c);
+                    if (sha) saveBlob(await fetchBlob(sha), basename(props.path));
+                  })
+                }
               >
                 Download
               </button>
@@ -181,13 +193,15 @@ export function History(props: { path: string; onClose: () => void }) {
                 <button
                   type="button"
                   class="btn small"
-                  onClick={async () => {
-                    const sha = await versionAt(c);
-                    if (sha) {
-                      await restoreVersion(props.path, sha);
-                      props.onClose();
-                    }
-                  }}
+                  onClick={() =>
+                    attempt(async () => {
+                      const sha = await versionAt(c);
+                      if (sha) {
+                        await restoreVersion(props.path, sha);
+                        props.onClose();
+                      }
+                    })
+                  }
                 >
                   Restore
                 </button>
@@ -200,12 +214,25 @@ export function History(props: { path: string; onClose: () => void }) {
   );
 }
 
+/** Why the form was refused, under its field. */
+export function FormError(props: { text: string | null }) {
+  return props.text ? (
+    <p class="error" role="alert">
+      {props.text}
+    </p>
+  ) : null;
+}
+
 export function Rename(props: { path: string; onClose: () => void }) {
   const value = useSignal(props.path);
+  const error = useSignal<string | null>(null);
   const submit = async (e: Event) => {
     e.preventDefault();
     const to = value.value.trim().replace(/^\/+|\/+$/g, "");
     if (!to || to === props.path) return props.onClose();
+    // Refused here, with what was typed still in the field.
+    error.value = moveProblem(props.path, to);
+    if (error.value) return;
     props.onClose();
     await move(props.path, to);
   };
@@ -223,6 +250,7 @@ export function Rename(props: { path: string; onClose: () => void }) {
             value.value = e.currentTarget.value;
           }}
         />
+        <FormError text={error.value} />
         <div class="row end">
           <button type="button" class="btn ghost" onClick={props.onClose}>
             Cancel
@@ -242,6 +270,7 @@ export function NewFolder(props: {
   onClose: () => void;
 }) {
   const value = useSignal("");
+  const error = useSignal<string | null>(null);
   return (
     <Modal title="New folder" onClose={props.onClose}>
       <form
@@ -249,7 +278,14 @@ export function NewFolder(props: {
         onSubmit={(e) => {
           e.preventDefault();
           const name = value.value.trim().replace(/^\/+|\/+$/g, "");
-          if (name) props.onCreate(props.dir ? `${props.dir}/${name}` : name);
+          if (!name) return props.onClose();
+          const path = props.dir ? `${props.dir}/${name}` : name;
+          const s = remoteState.value;
+          error.value =
+            nameProblem(s, path) ??
+            (s?.files.has(path) ? `A file is already named ${name} here.` : null);
+          if (error.value) return;
+          props.onCreate(path);
           props.onClose();
         }}
       >
@@ -262,6 +298,7 @@ export function NewFolder(props: {
             value.value = e.currentTarget.value;
           }}
         />
+        <FormError text={error.value} />
         <p class="fine">
           Git keeps no empty folders: it is saved with the first file you put in it.
         </p>
@@ -307,210 +344,6 @@ export function Confirm(props: {
   );
 }
 
-/** GitHub's advice: a repository ideally under 1 GB, and under 5 GB. */
-export const SIZE_SOFT = 1024 ** 3;
-export const SIZE_HARD = 5 * 1024 ** 3;
-
-/** The repository's size against GitHub's recommended limits; for a pool, each repository against its limit. */
-function Storage() {
-  const sizes = useSignal<MemberSize[] | null>(null);
-  const r = remote.value;
-  const pool = link.value?.pool;
-  useEffect(() => {
-    if (!r) return;
-    r.sizes().then(
-      (s) => {
-        sizes.value = s;
-      },
-      () => {},
-    );
-  }, [r]);
-  if (sizes.value === null || sizes.value.length === 0) return null;
-  if (pool) return <PoolStorage sizes={sizes.value} max={pool.maxSize} />;
-  const n = (sizes.value[0] as MemberSize).size;
-  const level = n >= SIZE_HARD ? "over" : n >= SIZE_SOFT ? "warn" : "ok";
-  return (
-    <div class={`storage storage-${level}`}>
-      <div class="row between">
-        <b>Storage</b>
-        <span>
-          {humanSize(n)} <span class="muted">of 5 GB recommended</span>
-        </span>
-      </div>
-      {/* The figure above says it in words; the bar only shows it. */}
-      <div class="gauge" aria-hidden="true">
-        <span style={{ width: `${Math.min(100, (n / SIZE_HARD) * 100)}%` }} />
-        <i style={{ left: `${(SIZE_SOFT / SIZE_HARD) * 100}%` }} title="1 GB" />
-      </div>
-      <p class="fine">
-        {level === "ok"
-          ? "GitHub recommends staying under 1 GB (marked), and under 5 GB. Every version is kept, so deleted files still count."
-          : level === "warn"
-            ? "Warning: over 1 GB. GitHub recommends staying under 5 GB: consider a second repository (or a folder of another one) for large files such as videos."
-            : "Over 5 GB: GitHub may ask you to reduce this repository. Move large files to another repository."}{" "}
-        GitHub updates this figure a while after changes.
-      </p>
-    </div>
-  );
-}
-
-/** A pool: one gauge per repository. A full one is expected, new files go to the next. */
-function PoolStorage(props: { sizes: MemberSize[]; max: number }) {
-  const total = props.sizes.reduce((n, m) => n + m.size, 0);
-  const count = props.sizes.length;
-  return (
-    <div class="storage">
-      <div class="row between">
-        <b>Storage</b>
-        <span>
-          {humanSize(total)}{" "}
-          <span class="muted">
-            in {count} {count === 1 ? "repository" : "repositories"}
-          </span>
-        </span>
-      </div>
-      <ul class="storage-members">
-        {props.sizes.map((m) => (
-          <li key={m.repo} class="storage-member">
-            <div class="row between small">
-              <a href={`https://github.com/${m.repo}`} target="_blank" rel="noopener noreferrer">
-                {m.repo.split("/")[1]}
-              </a>
-              <span>
-                {humanSize(m.size)} <span class="muted">of {humanSize(props.max)}</span>
-                {m.size >= props.max && <span class="muted"> · full</span>}
-              </span>
-            </div>
-            <div class="gauge" aria-hidden="true">
-              <span style={{ width: `${Math.min(100, (m.size / props.max) * 100)}%` }} />
-            </div>
-          </li>
-        ))}
-      </ul>
-      <p class="fine">
-        When a repository reaches {humanSize(props.max)}, new files go to the next one, created
-        automatically (private). Edits stay in the repository that holds the file. Every version is
-        kept, so deleted files still count; GitHub updates these figures a while after changes.
-      </p>
-    </div>
-  );
-}
-
-export function Settings(props: { onClose: () => void }) {
-  const device = useSignal(deviceName());
-  const l = link.value;
-  return (
-    <Modal title="Settings" onClose={props.onClose}>
-      <div class="form">
-        <p>
-          Signed in as <b>{session.value?.login}</b>
-          {l?.pool && (
-            <>
-              {" "}
-              · <b>{l.pool.name}</b>, in the private repositories{" "}
-              <code>
-                {l.pool.owner}/{l.pool.name}-1, -2…
-              </code>
-            </>
-          )}
-          {l && !l.pool && (
-            <>
-              {" "}
-              · repository{" "}
-              <a
-                href={`https://github.com/${l.repo}/tree/${encodeURIComponent(l.branch)}/${l.prefix}`}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {l.repo}
-                {l.prefix ? `:${l.prefix}` : ""}
-              </a>{" "}
-              ({l.branch})
-            </>
-          )}
-        </p>
-        <label for="device">Name of this device (in commit messages and conflict copies)</label>
-        <input
-          id="device"
-          value={device.value}
-          onInput={(e) => {
-            device.value = e.currentTarget.value;
-          }}
-          onBlur={() => setDeviceName(device.value)}
-        />
-        <div class="row">
-          <button
-            type="button"
-            class="btn"
-            onClick={() => {
-              props.onClose();
-              void chooseRepo(null);
-            }}
-          >
-            Use another repository
-          </button>
-          <button
-            type="button"
-            class="btn danger"
-            onClick={() => {
-              props.onClose();
-              void signOut();
-            }}
-          >
-            Sign out
-          </button>
-        </div>
-        {remoteState.value?.encrypted && (
-          <div class="row between">
-            <span>
-              <b>Encrypted end to end.</b>{" "}
-              <span class="muted">
-                File names are visible on GitHub, their contents are not: each file is sealed with
-                pqbox's post-quantum hybrid encryption (ML-KEM-1024 + P-384, XChaCha20-Poly1305),
-                and the folder's key is locked by your passphrase (Argon2id).
-              </span>
-            </span>
-            {!locked.value && (
-              <button
-                type="button"
-                class="btn small"
-                onClick={() => {
-                  lockFolder();
-                  props.onClose();
-                }}
-              >
-                Forget the key here
-              </button>
-            )}
-          </div>
-        )}
-        <Storage />
-        <h3>Other devices</h3>
-        <ul class="tips">
-          <li>
-            <b>iPad, iPhone, any browser:</b> open this page, sign in with a token. Changes from
-            other devices show up within 30 seconds, or when you come back to the tab.
-          </li>
-          <li>
-            <b>Mac, Linux:</b> <code>brew install maxgfr/tap/nubes</code>, then{" "}
-            <code>nubes init {l?.pool?.name ?? l?.repo ?? "owner/repo"}</code> and{" "}
-            <code>nubes service install</code> in the folder: it stays in sync in the background.
-          </li>
-          <li>
-            <b>Without a network:</b> files you add wait on this device and are sent when it comes
-            back. A folder marked “Keep offline” (in its menu) opens without a network.
-          </li>
-          <li>
-            <b>A folder in the Files app (iPad):</b> Safari cannot keep a folder in sync. The
-            repository is plain git, so a git app such as Working Copy can clone it into Files and
-            pull/push it.
-          </li>
-        </ul>
-      </div>
-    </Modal>
-  );
-}
-
 const STATUS: Record<string, string> = {
   queued: "Waiting",
   hashing: "Checking",
@@ -527,15 +360,16 @@ const STATUS: Record<string, string> = {
 export function UploadPanel() {
   const list = uploads.value;
   if (list.length === 0) return null;
-  const active = list.filter(
-    (u) => !["done", "unchanged", "skipped", "error", "pending"].includes(u.status),
-  );
-  const failed = list.filter((u) => u.status === "error").length;
+  const active = list.filter(isActive);
+  const errors = list.filter((u) => u.status === "error");
+  const failed = errors.length;
+  // What failed comes first: among a thousand rows, it would never be seen.
+  const rows = [...errors.slice(0, 200), ...list.filter((u) => u.status !== "error").slice(-200)];
   const waiting = list.filter((u) => u.status === "pending").length;
   return (
-    <section class="uploads card" aria-live="polite">
+    <section class="uploads card" aria-label="Uploads">
       <header>
-        <b>
+        <b role="status">
           {active.length > 0
             ? `Uploading ${list.length - active.length}/${list.length}`
             : failed > 0
@@ -545,13 +379,20 @@ export function UploadPanel() {
                 : "All uploads saved"}
         </b>
         {active.length === 0 && (
-          <button type="button" class="btn small ghost" onClick={clearFinishedUploads}>
-            Clear
-          </button>
+          <div class="row">
+            {errors.some((u) => u.retry) && (
+              <button type="button" class="btn small" onClick={() => void retryUploads()}>
+                Try again
+              </button>
+            )}
+            <button type="button" class="btn small ghost" onClick={clearFinishedUploads}>
+              Clear
+            </button>
+          </div>
         )}
       </header>
       <ul>
-        {list.slice(-200).map((u) => (
+        {rows.map((u) => (
           <li key={u.id} class={`up up-${u.status}`}>
             <span class="up-name">{u.path}</span>
             <span class="up-status">

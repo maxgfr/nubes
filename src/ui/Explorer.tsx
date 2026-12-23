@@ -8,6 +8,7 @@ import { changeDates, recentCommits } from "../changes";
 import {
   addDraftDir,
   busy,
+  checkError,
   cwd,
   downloadFile,
   downloadSelection,
@@ -27,11 +28,13 @@ import {
   remove,
   setPinned,
   startPolling,
+  toast,
+  unsaved,
   upload,
 } from "../state";
 import { isPinned } from "../store/offline";
 import { canPickFolder, capturedName, filesFromDrop, filesFromInput, isAppleTouch } from "./drop";
-import { Activity, Editor, MoveTo, NewNote, Thumb, Trash, Unlock, Viewer } from "./Feeds";
+import { Editor, MoveTo, NewNote, Thumb, Unlock, Unsaved, Viewer } from "./Feeds";
 import { dirname, humanSize, kindOf, timeAgo } from "./format";
 import {
   IconActivity,
@@ -55,17 +58,16 @@ import {
   IconTrash,
   IconUpload,
 } from "./icons";
+import { lazyDialog } from "./lazy";
 import { listDir, type Row, type SortBy, searchFiles, sortRows, totals } from "./listing";
-import {
-  Confirm,
-  FolderSync,
-  History,
-  NewFolder,
-  Preview,
-  Rename,
-  Settings,
-  UploadPanel,
-} from "./Panels";
+import { Confirm, FolderSync, History, NewFolder, Preview, Rename, UploadPanel } from "./Panels";
+
+const Activity = lazyDialog(() => import("./Activity").then((m) => m.Activity));
+const Trash = lazyDialog(() => import("./Activity").then((m) => m.Trash));
+const Settings = lazyDialog(() => import("./SettingsPanel").then((m) => m.Settings));
+
+/** Rows drawn at once: a folder of thousands of files stays quick to open and to search. */
+const PAGE = 500;
 
 type Dialog =
   | { kind: "preview"; path: string }
@@ -74,7 +76,13 @@ type Dialog =
   | { kind: "delete"; row: Row }
   | { kind: "deleteMany"; paths: string[] }
   | { kind: "moveTo"; paths: string[] }
-  | { kind: "edit"; path: string; baseSha: string | null; initial: string }
+  | {
+      kind: "edit";
+      path: string;
+      baseSha: string | null;
+      initial: string;
+      draft?: string | undefined;
+    }
   | { kind: "viewer"; images: Row[]; start: number }
   | { kind: "activity" }
   | { kind: "trash" }
@@ -122,28 +130,36 @@ function SyncBadge() {
         ? "Checking…"
         : pinStatus.value
           ? pinStatus.value
-          : lastChecked.value
-            ? "Up to date"
-            : "Connecting…";
+          : checkError.value
+            ? "Not up to date"
+            : lastChecked.value
+              ? "Up to date"
+              : "Connecting…";
   const tone = !online.value
     ? "warn"
     : busy.value || loading.value || pinStatus.value
       ? "busy"
-      : "ok";
+      : checkError.value
+        ? "warn"
+        : "ok";
   const waiting = pendingCount.value;
   return (
     <>
       <span
         class={`badge badge-${tone}`}
         title={
-          lastChecked.value ? `Checked ${new Date(lastChecked.value).toLocaleTimeString()}` : ""
+          checkError.value ??
+          (lastChecked.value ? `Checked ${new Date(lastChecked.value).toLocaleTimeString()}` : "")
         }
       >
         <span class="dot" />
         {label}
       </span>
       {waiting > 0 && (
-        <span class="badge badge-warn" title="Added offline, sent when the network is back">
+        <span
+          class="badge badge-warn badge-waiting"
+          title="Added offline, sent when the network is back"
+        >
           <span class="dot" />
           {waiting} waiting to upload
         </span>
@@ -154,12 +170,28 @@ function SyncBadge() {
 
 function RowMenu(props: { row: Row; open: (d: Dialog) => void; close: () => void }) {
   const { row } = props;
+  const ref = useRef<HTMLDivElement>(null);
+  const items = () => [...(ref.current?.querySelectorAll("button") ?? [])];
+  useEffect(() => items()[0]?.focus(), []);
   const act = (fn: () => void) => () => {
     props.close();
     fn();
   };
+  /** The keys of a menu: arrows move, Escape closes it and gives the focus back. */
+  const onKeyDown = (e: KeyboardEvent) => {
+    const all = items();
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") all[(at + 1) % all.length]?.focus();
+    else if (e.key === "ArrowUp") all[(at - 1 + all.length) % all.length]?.focus();
+    else if (e.key === "Escape") {
+      const opener = ref.current?.parentElement?.querySelector<HTMLElement>(".row-more");
+      props.close();
+      opener?.focus();
+    } else return;
+    e.preventDefault();
+  };
   return (
-    <div class="menu" role="menu">
+    <div class="menu" role="menu" tabIndex={-1} ref={ref} onKeyDown={onKeyDown}>
       {row.kind === "file" ? (
         <>
           <button type="button" role="menuitem" onClick={act(() => void downloadFile(row.path))}>
@@ -261,6 +293,7 @@ export function Explorer() {
   const selecting = useSignal(false);
   const selected = useSignal<Set<string>>(new Set());
   const dates = useSignal<Map<string, string> | null>(null);
+  const drawn = useSignal(PAGE);
   const filesInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
@@ -297,11 +330,12 @@ export function Explorer() {
   useEffect(() => {
     const s = remoteState.value;
     if (!s || !cwd.value) return;
-    const prefix = `${cwd.value}/`;
-    const exists =
-      [...s.files.keys()].some((p) => p.startsWith(prefix)) ||
-      [...draftDirs.value].some((d) => d === cwd.value || d.startsWith(prefix));
-    if (!exists) cwd.value = "";
+    const exists = (dir: string) =>
+      [...s.files.keys()].some((p) => p.startsWith(`${dir}/`)) ||
+      [...draftDirs.value].some((d) => d === dir || d.startsWith(`${dir}/`));
+    let dir = cwd.value;
+    while (dir && !exists(dir)) dir = dirname(dir);
+    if (dir !== cwd.value) cwd.value = dir;
   }, [remoteState.value]);
 
   // Dates come from the recent history: read when sorting by date, again when the branch moves.
@@ -324,6 +358,7 @@ export function Explorer() {
   // Leaving a folder or a search ends the selection.
   useEffect(() => {
     selected.value = new Set();
+    drawn.value = PAGE;
   }, [cwd.value, query.value]);
 
   const searching = query.value.trim() !== "";
@@ -335,19 +370,32 @@ export function Explorer() {
     return sortRows(list, sortBy.value, dates.value ?? undefined);
   });
 
+  const totalsHere = useComputed(() => {
+    const files = remoteState.value?.files;
+    const prefix = cwd.value ? `${cwd.value}/` : "";
+    return files ? totals(new Map([...files].filter(([p]) => p.startsWith(prefix)))) : null;
+  });
+
   const onDrop = async (e: DragEvent) => {
+    // Text dragged inside the editor or a field is not ours.
+    if (!e.dataTransfer?.types.includes("Files")) return;
     e.preventDefault();
     depth.current = 0;
     dragging.value = false;
-    if (!e.dataTransfer) return;
-    const files = await filesFromDrop(e.dataTransfer);
-    if (files.length) void upload(files);
+    // Reading a big folder takes a while: it goes where it was dropped, not where the view is by then.
+    const dir = cwd.value;
+    const unread: string[] = [];
+    const files = await filesFromDrop(e.dataTransfer, unread);
+    if (unread.length > 0)
+      toast(
+        `Not added, this browser could not read: ${unread.slice(0, 3).join(", ")}${unread.length > 3 ? ` and ${unread.length - 3} more` : ""}`,
+        "error",
+      );
+    if (files.length) void upload(files, dir);
   };
 
   const s = remoteState.value;
-  const here = s
-    ? totals(new Map([...s.files].filter(([p]) => !cwd.value || p.startsWith(`${cwd.value}/`))))
-    : null;
+  const here = totalsHere.value;
   const d = dialog.value;
   const open = (x: Dialog) => {
     dialog.value = x;
@@ -385,8 +433,21 @@ export function Explorer() {
     const date = sortBy.value === "date" ? dates.value?.get(row.path) : undefined;
     return date ? `${humanSize(row.size)} · ${timeAgo(date)}` : humanSize(row.size);
   };
-  const pickInput = (input: HTMLInputElement, prefix?: string) => {
+  /** Opens the editor, on the text left unsaved if there is some. */
+  const edit = (path: string, baseSha: string | null, initial: string) => {
+    const draft = unsaved.value.find((x) => x.path === path);
+    open({
+      kind: "edit",
+      path,
+      baseSha: draft ? draft.baseSha : baseSha,
+      initial,
+      draft: draft?.text,
+    });
+  };
+  const pickInput = (input: HTMLInputElement, camera = false) => {
     const files = filesFromInput(input);
+    // iPhones and iPads call every photo taken "image.jpg": the next one would replace it.
+    const prefix = camera || isAppleTouch() ? "Photo" : null;
     input.value = "";
     if (files.length === 0) return;
     void upload(
@@ -514,7 +575,7 @@ export function Explorer() {
               capture="environment"
               hidden
               aria-label="Take a photo"
-              onChange={(e) => pickInput(e.currentTarget, "Photo")}
+              onChange={(e) => pickInput(e.currentTarget, true)}
             />
           )}
         </div>
@@ -573,6 +634,11 @@ export function Explorer() {
           </button>
         </div>
 
+        <Unsaved
+          onOpen={(x) =>
+            open({ kind: "edit", path: x.path, baseSha: x.baseSha, initial: "", draft: x.text })
+          }
+        />
         {locked.value && <Unlock />}
         {!searching && <FolderSync />}
 
@@ -598,7 +664,7 @@ export function Explorer() {
           )
         ) : view.value === "grid" ? (
           <ul class="grid" aria-label="Files">
-            {rows.value.map((row) => (
+            {rows.value.slice(0, drawn.value).map((row) => (
               <li key={row.path} class={`tile${sel.has(row.path) ? " selected" : ""}`}>
                 <button
                   type="button"
@@ -625,7 +691,7 @@ export function Explorer() {
           </ul>
         ) : (
           <ul class="files" aria-label="Files">
-            {rows.value.map((row) => (
+            {rows.value.slice(0, drawn.value).map((row) => (
               <li key={row.path} class={`file-row${sel.has(row.path) ? " selected" : ""}`}>
                 <button
                   type="button"
@@ -673,6 +739,12 @@ export function Explorer() {
               </li>
             ))}
           </ul>
+        )}
+
+        {rows.value.length > drawn.value && (
+          <button type="button" class="btn" onClick={() => (drawn.value += PAGE)}>
+            Show more ({rows.value.length - drawn.value} left)
+          </button>
         )}
 
         {!searching && here && here.count > 0 && (
@@ -742,11 +814,17 @@ export function Explorer() {
           path={d.path}
           onClose={close}
           onHistory={() => open({ kind: "history", path: d.path })}
-          onEdit={(text, sha) => open({ kind: "edit", path: d.path, baseSha: sha, initial: text })}
+          onEdit={(text, sha) => edit(d.path, sha, text)}
         />
       )}
       {d?.kind === "edit" && (
-        <Editor path={d.path} baseSha={d.baseSha} initial={d.initial} onClose={close} />
+        <Editor
+          path={d.path}
+          baseSha={d.baseSha}
+          initial={d.initial}
+          draft={d.draft}
+          onClose={close}
+        />
       )}
       {d?.kind === "viewer" && <Viewer images={d.images} start={d.start} onClose={close} />}
       {d?.kind === "history" && <History path={d.path} onClose={close} />}
@@ -757,7 +835,8 @@ export function Explorer() {
         <MoveTo
           paths={d.paths}
           dir={cwd.value}
-          onClose={() => {
+          onClose={close}
+          onMove={() => {
             close();
             endSelection();
           }}
@@ -774,11 +853,7 @@ export function Explorer() {
         />
       )}
       {d?.kind === "newNote" && (
-        <NewNote
-          dir={cwd.value}
-          onClose={close}
-          onCreate={(path) => open({ kind: "edit", path, baseSha: null, initial: "" })}
-        />
+        <NewNote dir={cwd.value} onClose={close} onCreate={(path) => edit(path, null, "")} />
       )}
       {d?.kind === "settings" && <Settings onClose={close} />}
       {d?.kind === "delete" && (

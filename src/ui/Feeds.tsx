@@ -1,186 +1,28 @@
 /**
- * Panels of everyday use: activity, recently deleted, the text editor,
- * the photo viewer and the "move to" dialog.
+ * Panels of everyday use: the text editor (and what it kept), the photo
+ * viewer and the "move to" dialog.
  */
 import { useSignal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import {
-  type Deleted,
-  deletedFiles,
-  deviceOf,
-  RECENT,
-  type RecentCommit,
-  recentCommits,
-} from "../changes";
-import type { CommitInfo } from "../github/client";
-import {
   describeError,
   downloadFile,
   fetchBlob,
+  keepText,
   moveInto,
-  remote,
+  moveIntoProblem,
+  nameProblem,
   remoteState,
-  restoreDeleted,
   saveText,
   unlockFolder,
+  unsaved,
 } from "../state";
+import type { Draft } from "../store/offline";
 import { basename, dirname, humanSize, mimeOf, timeAgo } from "./format";
 import { IconChevron, IconDownload, IconImage } from "./icons";
-import type { Row } from "./listing";
+import { parentsOf, type Row } from "./listing";
 import { Modal } from "./Modal";
-
-/** The latest commits, by device ("(from ipad)" in the messages). */
-export function Activity(props: { onClose: () => void }) {
-  const commits = useSignal<CommitInfo[] | null>(null);
-  const error = useSignal<string | null>(null);
-  const device = useSignal<string | null>(null);
-  const open = useSignal<string | null>(null);
-  const files = useSignal<Record<string, RecentCommit["files"]>>({});
-  const r = remote.value;
-  useEffect(() => {
-    if (!r) return;
-    r.history("", 50)
-      .then((c) => {
-        commits.value = c;
-      })
-      .catch((err) => {
-        error.value = describeError(err);
-      });
-  }, [r]);
-  const list = commits.value ?? [];
-  const devices = [...new Set(list.map((c) => deviceOf(c.message) ?? "other"))];
-  const shown = device.value
-    ? list.filter((c) => (deviceOf(c.message) ?? "other") === device.value)
-    : list;
-  const toggle = async (c: CommitInfo) => {
-    open.value = open.value === c.sha ? null : c.sha;
-    if (!r || files.value[c.sha]) return;
-    try {
-      const f = await r.commitFiles(c);
-      files.value = { ...files.value, [c.sha]: f.files };
-    } catch (err) {
-      error.value = describeError(err);
-    }
-  };
-  return (
-    <Modal title="Activity" onClose={props.onClose}>
-      {error.value && <p class="error">{error.value}</p>}
-      {commits.value === null && !error.value && <p class="muted">Loading…</p>}
-      {devices.length > 1 && (
-        <fieldset class="chips">
-          <legend class="visually-hidden">Device</legend>
-          <button
-            type="button"
-            class="chip"
-            aria-pressed={device.value === null}
-            onClick={() => (device.value = null)}
-          >
-            All
-          </button>
-          {devices.map((d) => (
-            <button
-              key={d}
-              type="button"
-              class="chip"
-              aria-pressed={device.value === d}
-              onClick={() => (device.value = d)}
-            >
-              {d}
-            </button>
-          ))}
-        </fieldset>
-      )}
-      <ul class="history activity">
-        {shown.map((c) => (
-          <li key={c.sha}>
-            <button
-              type="button"
-              class="activity-main"
-              aria-expanded={open.value === c.sha}
-              onClick={() => toggle(c)}
-            >
-              <span class="tag">{deviceOf(c.message) ?? "other"}</span>
-              <span class="history-msg">
-                {c.message
-                  .split("\n")[0]
-                  ?.replace(/^nubes: /, "")
-                  .replace(/ \(from [^)]+\)$/, "")}
-              </span>
-              <span class="muted small">{timeAgo(c.date)}</span>
-            </button>
-            {open.value === c.sha && (
-              <ul class="activity-files small">
-                {files.value[c.sha] === undefined ? (
-                  <li class="muted">Loading…</li>
-                ) : (
-                  (files.value[c.sha] ?? []).map((f) => {
-                    const p = r ? r.nubesPath(f.path) : null;
-                    return p ? (
-                      <li key={f.path}>
-                        <span class={`change change-${f.status}`}>{f.status}</span> {p}
-                      </li>
-                    ) : null;
-                  })
-                )}
-              </ul>
-            )}
-          </li>
-        ))}
-      </ul>
-    </Modal>
-  );
-}
-
-/** Files deleted in the latest commits, restorable without uploading them again. */
-export function Trash(props: { onClose: () => void }) {
-  const items = useSignal<Deleted[] | null>(null);
-  const error = useSignal<string | null>(null);
-  const r = remote.value;
-  const head = remoteState.value?.head;
-  useEffect(() => {
-    if (!r) return;
-    recentCommits(r)
-      .then((c) => {
-        items.value = deletedFiles(c, (p) => r.nubesPath(p), remoteState.value?.files ?? new Map());
-      })
-      .catch((err) => {
-        error.value = describeError(err);
-      });
-  }, [r, head]);
-  return (
-    <Modal title="Recently deleted" onClose={props.onClose}>
-      <p class="muted small">
-        Files deleted in the last {RECENT} changes, from any device. Restoring one brings it back
-        everywhere.
-      </p>
-      {error.value && <p class="error">{error.value}</p>}
-      {items.value === null && !error.value && <p class="muted">Looking through the history…</p>}
-      {items.value?.length === 0 && <p class="muted">Nothing deleted recently.</p>}
-      <ul class="history">
-        {items.value?.map((d) => (
-          <li key={d.path}>
-            <div class="history-main">
-              <span class="history-msg">{d.path}</span>
-              <span class="muted small">deleted {timeAgo(d.date)}</span>
-            </div>
-            <div class="history-actions">
-              <button
-                type="button"
-                class="btn small"
-                onClick={async () => {
-                  if (await restoreDeleted(d.path, d.before))
-                    items.value = (items.value ?? []).filter((x) => x.path !== d.path);
-                }}
-              >
-                Restore
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </Modal>
-  );
-}
+import { FormError } from "./Panels";
 
 /** A plain-text editor; saving makes one commit (or a conflict copy if it changed meanwhile). */
 export function Editor(props: {
@@ -188,17 +30,22 @@ export function Editor(props: {
   /** The content's blob id when editing began, null for a new file. */
   baseSha: string | null;
   initial: string;
+  /** Text typed before and not saved (the page was closed, the session ended). */
+  draft?: string | undefined;
   onClose: () => void;
 }) {
-  const text = useSignal(props.initial);
+  const text = useSignal(props.draft ?? props.initial);
   const saving = useSignal(false);
   const leaving = useSignal(false);
-  const dirty = text.value !== props.initial;
+  const dirty = props.draft !== undefined || text.value !== props.initial;
   const save = async () => {
+    if (saving.value) return;
     saving.value = true;
     const where = await saveText(props.path, props.baseSha, text.value);
     saving.value = false;
-    if (where) props.onClose();
+    if (!where) return;
+    void keepText(props.path, null);
+    props.onClose();
   };
   return (
     <Modal
@@ -225,7 +72,14 @@ export function Editor(props: {
       {leaving.value && (
         <div class="row discard" role="alert">
           <span>Your changes are not saved.</span>
-          <button type="button" class="btn small danger" onClick={props.onClose}>
+          <button
+            type="button"
+            class="btn small danger"
+            onClick={() => {
+              void keepText(props.path, null);
+              props.onClose();
+            }}
+          >
             Discard
           </button>
           <button type="button" class="btn small" onClick={() => (leaving.value = false)}>
@@ -248,8 +102,13 @@ export function Editor(props: {
           autofocus
           spellcheck
           value={text.value}
+          // What is typed while it is being saved would not be in it.
+          readOnly={saving.value}
           onInput={(e) => {
-            text.value = e.currentTarget.value;
+            const next = e.currentTarget.value;
+            text.value = next;
+            const same = props.draft === undefined && next === props.initial;
+            void keepText(props.path, same ? null : { baseSha: props.baseSha, text: next });
           }}
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "s") {
@@ -264,6 +123,25 @@ export function Editor(props: {
         another device meanwhile, your text is kept as a conflict copy beside it.
       </p>
     </Modal>
+  );
+}
+
+/** Text left in the editor without being saved: one button opens it again, to save or discard. */
+export function Unsaved(props: { onOpen: (d: Draft) => void }) {
+  return (
+    <>
+      {unsaved.value.map((d) => (
+        <section key={d.path} class="card unsaved" aria-label="Text not saved">
+          <span>
+            <b>{d.path}</b> has text you did not save{" "}
+            <span class="muted">({timeAgo(new Date(d.at).toISOString())})</span>
+          </span>
+          <button type="button" class="btn" onClick={() => props.onOpen(d)}>
+            Continue
+          </button>
+        </section>
+      ))}
+    </>
   );
 }
 
@@ -501,6 +379,14 @@ export function NewNote(props: {
             error.value = `${name} already exists here.`;
             return;
           }
+          // Before the text is written, not when it is saved: the name cannot be changed there.
+          const files = [...(remoteState.value?.files.keys() ?? [])];
+          error.value =
+            nameProblem(remoteState.value, path) ??
+            (files.some((p) => p.startsWith(`${path}/`))
+              ? `A folder is already named ${name} here.`
+              : null);
+          if (error.value) return;
           props.onCreate(path);
         }}
       >
@@ -514,11 +400,7 @@ export function NewNote(props: {
             value.value = e.currentTarget.value;
           }}
         />
-        {error.value && (
-          <p class="error" role="alert">
-            {error.value}
-          </p>
-        )}
+        <FormError text={error.value} />
         <div class="row end">
           <button type="button" class="btn ghost" onClick={props.onClose}>
             Cancel
@@ -533,15 +415,17 @@ export function NewNote(props: {
 }
 
 /** Where to move the selected items. */
-export function MoveTo(props: { paths: string[]; dir: string; onClose: () => void }) {
+export function MoveTo(props: {
+  paths: string[];
+  dir: string;
+  onClose: () => void;
+  /** The move was asked for (closing without it keeps the selection). */
+  onMove: () => void;
+}) {
   const value = useSignal(props.dir);
+  const error = useSignal<string | null>(null);
   const folders = [
-    ...new Set(
-      [...(remoteState.value?.files.keys() ?? [])].flatMap((p) => {
-        const parts = p.split("/").slice(0, -1);
-        return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
-      }),
-    ),
+    ...new Set([...(remoteState.value?.files.keys() ?? [])].flatMap(parentsOf)),
   ].sort();
   return (
     <Modal
@@ -552,8 +436,11 @@ export function MoveTo(props: { paths: string[]; dir: string; onClose: () => voi
         class="form"
         onSubmit={(e) => {
           e.preventDefault();
-          props.onClose();
-          void moveInto(props.paths, value.value.trim().replace(/^\/+|\/+$/g, ""));
+          const dir = value.value.trim().replace(/^\/+|\/+$/g, "");
+          error.value = moveIntoProblem(props.paths, dir);
+          if (error.value) return;
+          props.onMove();
+          void moveInto(props.paths, dir);
         }}
       >
         <label for="move-to">To the folder (empty for the top folder)</label>
@@ -573,6 +460,7 @@ export function MoveTo(props: { paths: string[]; dir: string; onClose: () => voi
             <option key={f} value={f} />
           ))}
         </datalist>
+        <FormError text={error.value} />
         <div class="row end">
           <button type="button" class="btn ghost" onClick={props.onClose}>
             Cancel

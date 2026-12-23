@@ -51,6 +51,12 @@ export function listDir(
   return [...[...folders.values()].sort(byName), ...rows.sort(byName)];
 }
 
+/** The folders `path` is in: "a/b/c.txt" gives "a" and "a/b". */
+export function parentsOf(path: string): string[] {
+  const parts = path.split("/").slice(0, -1);
+  return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+}
+
 /** Every file at or under `path` (a file or a folder). */
 export function filesUnder(files: ReadonlyMap<string, RemoteFile>, path: string): string[] {
   if (files.has(path)) return [path];

@@ -1,0 +1,224 @@
+/** The settings dialog. Loaded when it is first opened. */
+import { useSignal } from "@preact/signals";
+import { useEffect } from "preact/hooks";
+import type { MemberSize } from "../github/pool";
+import {
+  chooseRepo,
+  link,
+  locked,
+  lockFolder,
+  remote,
+  remoteState,
+  sending,
+  session,
+  signOut,
+} from "../state";
+import { deviceName, setDeviceName } from "../store/settings";
+import { humanSize } from "./format";
+import { Modal } from "./Modal";
+
+/** GitHub's advice: a repository ideally under 1 GB, and under 5 GB. */
+export const SIZE_SOFT = 1024 ** 3;
+export const SIZE_HARD = 5 * 1024 ** 3;
+
+/** The repository's size against GitHub's recommended limits; for a pool, each repository against its limit. */
+function Storage() {
+  const sizes = useSignal<MemberSize[] | null>(null);
+  const r = remote.value;
+  const pool = link.value?.pool;
+  useEffect(() => {
+    if (!r) return;
+    r.sizes().then(
+      (s) => {
+        sizes.value = s;
+      },
+      () => {},
+    );
+  }, [r]);
+  if (sizes.value === null || sizes.value.length === 0) return null;
+  if (pool) return <PoolStorage sizes={sizes.value} max={pool.maxSize} />;
+  const n = (sizes.value[0] as MemberSize).size;
+  const level = n >= SIZE_HARD ? "over" : n >= SIZE_SOFT ? "warn" : "ok";
+  return (
+    <div class={`storage storage-${level}`}>
+      <div class="row between">
+        <b>Storage</b>
+        <span>
+          {humanSize(n)} <span class="muted">of 5 GB recommended</span>
+        </span>
+      </div>
+      {/* The figure above says it in words; the bar only shows it. */}
+      <div class="gauge" aria-hidden="true">
+        <span style={{ width: `${Math.min(100, (n / SIZE_HARD) * 100)}%` }} />
+        <i style={{ left: `${(SIZE_SOFT / SIZE_HARD) * 100}%` }} title="1 GB" />
+      </div>
+      <p class="fine">
+        {level === "ok"
+          ? "GitHub recommends staying under 1 GB (marked), and under 5 GB. Every version is kept, so deleted files still count."
+          : level === "warn"
+            ? "Warning: over 1 GB. GitHub recommends staying under 5 GB: consider a second repository (or a folder of another one) for large files such as videos."
+            : "Over 5 GB: GitHub may ask you to reduce this repository. Move large files to another repository."}{" "}
+        GitHub updates this figure a while after changes.
+      </p>
+    </div>
+  );
+}
+
+/** A pool: one gauge per repository. A full one is expected, new files go to the next. */
+function PoolStorage(props: { sizes: MemberSize[]; max: number }) {
+  const total = props.sizes.reduce((n, m) => n + m.size, 0);
+  const count = props.sizes.length;
+  return (
+    <div class="storage">
+      <div class="row between">
+        <b>Storage</b>
+        <span>
+          {humanSize(total)}{" "}
+          <span class="muted">
+            in {count} {count === 1 ? "repository" : "repositories"}
+          </span>
+        </span>
+      </div>
+      <ul class="storage-members">
+        {props.sizes.map((m) => (
+          <li key={m.repo} class="storage-member">
+            <div class="row between small">
+              <a href={`https://github.com/${m.repo}`} target="_blank" rel="noopener noreferrer">
+                {m.repo.split("/")[1]}
+              </a>
+              <span>
+                {humanSize(m.size)} <span class="muted">of {humanSize(props.max)}</span>
+                {m.size >= props.max && <span class="muted"> · full</span>}
+              </span>
+            </div>
+            <div class="gauge" aria-hidden="true">
+              <span style={{ width: `${Math.min(100, (m.size / props.max) * 100)}%` }} />
+            </div>
+          </li>
+        ))}
+      </ul>
+      <p class="fine">
+        When a repository reaches {humanSize(props.max)}, new files go to the next one, created
+        automatically (private). Edits stay in the repository that holds the file. Every version is
+        kept, so deleted files still count; GitHub updates these figures a while after changes.
+      </p>
+    </div>
+  );
+}
+
+export function Settings(props: { onClose: () => void }) {
+  const device = useSignal(deviceName());
+  const leaving = useSignal(false);
+  const l = link.value;
+  /** Leaves the folder; asks once more while files are on their way. */
+  const leave = (go: () => Promise<void>) => {
+    if (sending.value && !leaving.value) {
+      leaving.value = true;
+      return;
+    }
+    props.onClose();
+    void go();
+  };
+  return (
+    <Modal title="Settings" onClose={props.onClose}>
+      <div class="form">
+        <p>
+          Signed in as <b>{session.value?.login}</b>
+          {l?.pool && (
+            <>
+              {" "}
+              · <b>{l.pool.name}</b>, in the private repositories{" "}
+              <code>
+                {l.pool.owner}/{l.pool.name}-1, -2…
+              </code>
+            </>
+          )}
+          {l && !l.pool && (
+            <>
+              {" "}
+              · repository{" "}
+              <a
+                href={`https://github.com/${l.repo}/tree/${encodeURIComponent(l.branch)}/${l.prefix}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {l.repo}
+                {l.prefix ? `:${l.prefix}` : ""}
+              </a>{" "}
+              ({l.branch})
+            </>
+          )}
+        </p>
+        <label for="device">Name of this device (in commit messages and conflict copies)</label>
+        <input
+          id="device"
+          value={device.value}
+          onInput={(e) => {
+            device.value = e.currentTarget.value;
+          }}
+          onBlur={() => setDeviceName(device.value)}
+        />
+        <div class="row">
+          <button type="button" class="btn" onClick={() => leave(() => chooseRepo(null))}>
+            Use another repository
+          </button>
+          <button type="button" class="btn danger" onClick={() => leave(signOut)}>
+            Sign out
+          </button>
+        </div>
+        {leaving.value && sending.value && (
+          <p class="error" role="alert">
+            Files are still being uploaded: those not sent yet would be lost. Wait for them, or
+            press the button again to leave anyway.
+          </p>
+        )}
+        {remoteState.value?.encrypted && (
+          <div class="row between">
+            <span>
+              <b>Encrypted end to end.</b>{" "}
+              <span class="muted">
+                File names are visible on GitHub, their contents are not: each file is sealed with
+                pqbox's post-quantum hybrid encryption (ML-KEM-1024 + P-384, XChaCha20-Poly1305),
+                and the folder's key is locked by your passphrase (Argon2id).
+              </span>
+            </span>
+            {!locked.value && (
+              <button
+                type="button"
+                class="btn small"
+                onClick={() => {
+                  lockFolder();
+                  props.onClose();
+                }}
+              >
+                Forget the key here
+              </button>
+            )}
+          </div>
+        )}
+        <Storage />
+        <h3>Other devices</h3>
+        <ul class="tips">
+          <li>
+            <b>iPad, iPhone, any browser:</b> open this page, sign in with a token. Changes from
+            other devices show up within 30 seconds, or when you come back to the tab.
+          </li>
+          <li>
+            <b>Mac, Linux:</b> <code>brew install maxgfr/tap/nubes</code>, then{" "}
+            <code>nubes init {l?.pool?.name ?? l?.repo ?? "owner/repo"}</code> and{" "}
+            <code>nubes service install</code> in the folder: it stays in sync in the background.
+          </li>
+          <li>
+            <b>Without a network:</b> files you add wait on this device and are sent when it comes
+            back. A folder marked “Keep offline” (in its menu) opens without a network.
+          </li>
+          <li>
+            <b>A folder in the Files app (iPad):</b> Safari cannot keep a folder in sync. The
+            repository is plain git, so a git app such as Working Copy can clone it into Files and
+            pull/push it.
+          </li>
+        </ul>
+      </div>
+    </Modal>
+  );
+}

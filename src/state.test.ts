@@ -41,7 +41,9 @@ mock.module("./store/idb", () => ({
 
 const { loadEngineSync } = await import("./engine");
 const { GitHub } = await import("./github/client");
-const { addPending, dropPending, pendingFiles } = await import("./store/offline");
+const { addPending, changeDrafts, dropPending, loadDrafts, pendingFiles } = await import(
+  "./store/offline"
+);
 const state = await import("./state");
 
 beforeAll(() => {
@@ -328,5 +330,201 @@ describe("the queue on the device", () => {
       await Promise.all(dropFirst ? [drop(), add()] : [add(), drop()]);
       expect(await queued()).toEqual(["b.txt"]);
     }
+  });
+});
+
+const picked = (path: string, text: string) => ({ path, file: new File([text], path) });
+const refusal = (status: number, message: string) =>
+  new Response(JSON.stringify({ message }), { status });
+
+describe("uploads", () => {
+  test("a file named like a folder is refused alone, and the folder stays", async () => {
+    fake.push("octo/files", { "docs/a.txt": "A" });
+    await state.refresh(true);
+    await state.upload(
+      [picked("docs", "not a folder"), picked("keep.txt/b.txt", "B"), picked("c.txt", "C")],
+      "",
+    );
+    const files = fake.files("octo/files");
+    expect(files["c.txt"]).toBe("C");
+    expect(files["docs/a.txt"]).toBe("A");
+    expect(files["keep.txt"]).toBe("K");
+    expect(rows()).toContainEqual(["docs", "error"]);
+    expect(rows()).toContainEqual(["keep.txt/b.txt", "error"]);
+  });
+
+  test("files that failed can be sent again", async () => {
+    await state.refresh(true);
+    intercept = (req) =>
+      route(req).endsWith("/git/commits") && req.method === "POST" ? refusal(500, "Oops") : null;
+    await state.upload([picked("a.txt", "A")], "docs");
+    expect(rows()).toEqual([["docs/a.txt", "error"]]);
+    expect(state.uploads.value[0]?.retry).toBe(true);
+    intercept = () => null;
+    await state.retryUploads();
+    expect(fake.files("octo/files")["docs/a.txt"]).toBe("A");
+    expect(rows()).toEqual([["docs/a.txt", "done"]]);
+  });
+
+  test("stop asking once GitHub asks to wait, and say so", async () => {
+    fake.push("octo/files", { ".nubes/meta.json": "{}" });
+    await state.refresh(true);
+    let asked = 0;
+    intercept = (req) => {
+      if (req.method !== "POST" || !route(req).endsWith("/git/blobs")) return null;
+      asked++;
+      return refusal(403, "You have exceeded a secondary rate limit.");
+    };
+    await state.upload(
+      Array.from({ length: 50 }, (_, i) => picked(`${i}.txt`, String(i))),
+      "",
+    );
+    expect(asked).toBeLessThan(10);
+    expect(state.uploads.value).toHaveLength(50);
+    for (const u of state.uploads.value) {
+      expect(u.status).toBe("error");
+      expect(u.note).toContain("asks to wait");
+      expect(u.note).not.toContain("Read and write");
+    }
+  });
+
+  test("a name that exists already becomes a new version, and the row says so", async () => {
+    await state.refresh(true);
+    await state.upload([picked("keep.txt", "K2"), picked("new.txt", "N")], "");
+    expect(state.uploads.value.map((u) => [u.path, u.status, u.note])).toEqual([
+      ["keep.txt", "done", "new version, the old one is in its history"],
+      ["new.txt", "done", undefined],
+    ]);
+  });
+});
+
+describe("moving", () => {
+  test("two files of the same name never end up as one", async () => {
+    fake.push("octo/files", { "a/x.txt": "from a", "b/x.txt": "from b" });
+    await state.refresh(true);
+    expect(state.moveIntoProblem(["a/x.txt", "b/x.txt"], "c")).toContain("named x.txt");
+    await state.moveInto(["a/x.txt", "b/x.txt"], "c");
+    const files = fake.files("octo/files");
+    expect(files["a/x.txt"]).toBe("from a");
+    expect(files["b/x.txt"]).toBe("from b");
+  });
+
+  test("a refused name is told before anything is asked of GitHub", async () => {
+    fake.push("octo/files", { "a.txt": "A", "docs/d.txt": "D" });
+    await state.refresh(true);
+    expect(state.moveProblem("a.txt", "docs")).toContain("already exists");
+    expect(state.moveProblem("a.txt", "keep.txt/a.txt")).toContain("is a file, not a folder");
+    expect(state.moveProblem("a.txt", "x//a.txt")).toContain("not a valid name");
+    expect(state.moveProblem("docs", "docs/old")).toContain("inside itself");
+    expect(state.moveProblem("a.txt", "docs/a.txt")).toBeNull();
+    expect(state.moveIntoProblem(["a.txt"], "")).toContain("already in that folder");
+  });
+});
+
+describe("opening another folder", () => {
+  const OTHER = { repo: "octo/other", branch: "main", prefix: "" };
+  beforeEach(() => {
+    fake.addRepo("octo/other");
+    fake.push("octo/other", { "keep.txt": "other" });
+  });
+
+  test("the changes asked for the first one are not made in it", async () => {
+    await state.refresh(true);
+    const done = Promise.all([
+      state.upload([picked("a.txt", "A")], ""),
+      state.remove(["keep.txt"]),
+      state.chooseRepo(OTHER),
+    ]);
+    await done;
+    expect(fake.files("octo/other")).toEqual({ "keep.txt": "other" });
+    expect(fake.files("octo/files")["keep.txt"]).toBe("K");
+    expect(state.sending.value).toBe(false);
+  });
+
+  test("the files waiting for the first one are not sent to it", async () => {
+    await queue({ "waiting.txt": "W" });
+    await Promise.all([state.flushPending(), state.chooseRepo(OTHER)]);
+    expect(fake.files("octo/other")["waiting.txt"]).toBeUndefined();
+    expect(await queued()).toEqual(["waiting.txt"]);
+  });
+
+  test("a slow answer about the first one is not shown under the second", async () => {
+    const handle = fake.handle.bind(fake);
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let asked = () => {};
+    const waiting = new Promise<void>((r) => (asked = r));
+    fake.handle = async (req: Request) => {
+      if (route(req).includes("/repos/octo/files/git/trees/")) {
+        asked();
+        await gate;
+      }
+      return handle(req);
+    };
+    const first = state.refresh(true);
+    await waiting;
+    const second = state.chooseRepo(OTHER);
+    release();
+    await Promise.all([first, second]);
+    expect(state.link.value).toEqual(OTHER);
+    const other = [...(state.remoteState.value?.files.values() ?? [])];
+    expect(other.map((f) => f.size)).toEqual(["other".length]);
+  });
+});
+
+describe("a check that fails", () => {
+  test("is told once, and the folder is not called up to date", async () => {
+    await state.refresh(true);
+    expect(state.checkError.value).toBeNull();
+    intercept = () => refusal(500, "Oops");
+    await state.refresh();
+    await state.refresh();
+    expect(state.toasts.value.filter((t) => t.tone === "error")).toHaveLength(1);
+    expect(state.checkError.value).toContain("500");
+    intercept = () => null;
+    await state.refresh();
+    expect(state.checkError.value).toBeNull();
+  });
+});
+
+describe("text typed and not saved", () => {
+  test("stays on the device when the token expires, like the files waiting", async () => {
+    await state.refresh(true);
+    await state.keepText("notes.md", { baseSha: null, text: "long thoughts" });
+    await queue({ "a.txt": "A" });
+    intercept = () => refusal(401, "Bad credentials");
+    await state.refresh(true);
+    await Bun.sleep(0); // the sign-out it starts
+    expect(state.session.value).toBeNull();
+    expect(state.signedOutBecause.value).toContain("expired");
+    expect((await loadDrafts(LINK)).map((d) => [d.path, d.text])).toEqual([
+      ["notes.md", "long thoughts"],
+    ]);
+    expect(await queued()).toEqual(["a.txt"]);
+  });
+
+  test("does not touch what another tab keeps, and the latest text wins", async () => {
+    const theirs = { path: "theirs.md", baseSha: null, text: "T", at: 1 };
+    await changeDrafts(LINK, [["theirs.md", theirs]]);
+    const first = state.keepText("mine.md", { baseSha: null, text: "o" });
+    void state.keepText("mine.md", { baseSha: null, text: "on" });
+    void state.keepText("mine.md", { baseSha: null, text: "one" });
+    await first;
+    expect((await loadDrafts(LINK)).map((d) => [d.path, d.text])).toEqual([
+      ["theirs.md", "T"],
+      ["mine.md", "one"],
+    ]);
+    expect(state.wouldLose()).toBe(false);
+    await state.keepText("mine.md", null);
+    expect((await loadDrafts(LINK)).map((d) => d.path)).toEqual(["theirs.md"]);
+  });
+
+  test("warns before leaving when the device cannot keep it", async () => {
+    failReads = 1;
+    await state.keepText("mine.md", { baseSha: null, text: "one" });
+    expect(state.wouldLose()).toBe(true);
+    expect(state.toasts.value.some((t) => t.tone === "error")).toBe(true);
+    await state.keepText("mine.md", { baseSha: null, text: "one two" });
+    expect(state.wouldLose()).toBe(false);
   });
 });

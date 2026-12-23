@@ -2,6 +2,7 @@
  * What lets the app work without a network, per linked folder:
  * - the last tree seen (IndexedDB), so the listing shows up offline;
  * - files added offline (IndexedDB), sent when the network comes back;
+ * - text typed in the editor and not saved yet (IndexedDB);
  * - folders kept offline: their files in Cache Storage (`nubes-pins:<link>`),
  *   by blob id, so a preview or a download needs no network.
  */
@@ -98,6 +99,41 @@ export async function dropPending(l: Link, ids: ReadonlySet<string>): Promise<nu
     (now ?? []).filter((p) => !ids.has(p.id)),
   );
   return left.length;
+}
+
+// --- Text typed in the editor, not saved yet -----------------------------
+
+export interface Draft {
+  path: string;
+  /** The content's blob id when editing began, null for a new file. */
+  baseSha: string | null;
+  text: string;
+  /** When it was typed (ms). */
+  at: number;
+}
+
+const draftsKey = (l: Link) => `drafts:${linkKey(l)}`;
+
+export function loadDrafts(l: Link): Promise<Draft[]> {
+  return idbGet<Draft[]>(draftsKey(l)).then(
+    (v) => v ?? [],
+    () => [],
+  );
+}
+
+/**
+ * Keeps (or, with null, forgets) the text of these paths; the others stay
+ * as another tab may have left them. Returns what is kept, once stored.
+ */
+export function changeDrafts(l: Link, edits: [string, Draft | null][]): Promise<Draft[]> {
+  return idbUpdate<Draft[]>(draftsKey(l), (now) => {
+    const byPath = new Map((now ?? []).map((d) => [d.path, d]));
+    for (const [path, d] of edits) {
+      if (d) byPath.set(path, d);
+      else byPath.delete(path);
+    }
+    return [...byPath.values()];
+  });
 }
 
 // --- Folders kept offline ------------------------------------------------

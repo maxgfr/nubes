@@ -96,10 +96,11 @@
   tab), use one existing repository with a token limited to it, or the CLI.
 - The page refuses to run inside a frame.
 - Offline copies stay in the browser's storage for this site: the last
-  listing and files added offline in IndexedDB, the files of folders marked
-  "Keep offline" in Cache Storage (decrypted, for an encrypted folder).
-  Signing out erases the listing and the offline files; files added offline
-  and not sent yet stay until they are.
+  listing, files added offline and text typed in the editor but not saved in
+  IndexedDB, the files of folders marked "Keep offline" in Cache Storage (all
+  of them decrypted, for an encrypted folder). Signing out erases the listing
+  and the offline files; files added offline and not sent yet stay until they
+  are, text not saved until you save or discard it.
 
 ## CLI
 

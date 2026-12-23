@@ -35,16 +35,26 @@ function readAll(dir: DirEntryLike): Promise<EntryLike[]> {
   });
 }
 
-async function walk(entry: EntryLike, out: PickedFile[]): Promise<void> {
-  if (entry.isFile) {
-    const file = await new Promise<File>((ok, err) => (entry as FileEntryLike).file(ok, err));
-    out.push({ path: entry.fullPath.replace(/^\/+/, ""), file });
-  } else if (entry.isDirectory) {
-    for (const child of await readAll(entry as DirEntryLike)) await walk(child, out);
+async function walk(entry: EntryLike, out: PickedFile[], unread: string[]): Promise<void> {
+  const path = entry.fullPath.replace(/^\/+/, "");
+  try {
+    if (entry.isFile) {
+      const file = await new Promise<File>((ok, err) => (entry as FileEntryLike).file(ok, err));
+      out.push({ path, file });
+    } else if (entry.isDirectory) {
+      for (const child of await readAll(entry as DirEntryLike)) await walk(child, out, unread);
+    }
+  } catch {
+    // One file the browser cannot read does not stop the others.
+    unread.push(path);
   }
 }
 
-export async function filesFromDrop(dt: DataTransfer): Promise<PickedFile[]> {
+/** The files of a drop; the paths that could not be read are added to `unread`. */
+export async function filesFromDrop(
+  dt: DataTransfer,
+  unread: string[] = [],
+): Promise<PickedFile[]> {
   const entries: EntryLike[] = [];
   const plain: File[] = [];
   for (const item of [...dt.items]) {
@@ -59,9 +69,10 @@ export async function filesFromDrop(dt: DataTransfer): Promise<PickedFile[]> {
     }
   }
   const out: PickedFile[] = [];
-  for (const e of entries) await walk(e, out);
+  for (const e of entries) await walk(e, out, unread);
   for (const f of plain) out.push({ path: f.name, file: f });
-  if (out.length === 0) for (const f of [...dt.files]) out.push({ path: f.name, file: f });
+  if (out.length === 0 && unread.length === 0)
+    for (const f of [...dt.files]) out.push({ path: f.name, file: f });
   return out;
 }
 
