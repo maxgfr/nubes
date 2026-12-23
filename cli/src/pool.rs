@@ -14,7 +14,9 @@ use nubes_core::{Entry, Member, MergeInput, PlaceInput, Placement, PoolChange, S
 
 use crate::config::{Config, MemberState, PoolConfig, State};
 use crate::crypt::Cipher;
-use crate::github::{no_longer_encrypted, GitHub, RefMoved, Remote, RemoteFile, RemoteState};
+use crate::github::{
+    no_longer_encrypted, status_of, GitHub, RefMoved, Remote, RemoteFile, RemoteState,
+};
 
 pub struct Pool<'a> {
     pub gh: &'a GitHub,
@@ -254,6 +256,8 @@ impl<'a> Pool<'a> {
         for (m, s) in self.members.iter().zip(&ps.members) {
             if m.outdated(s) {
                 match m.upgrade_manifest(s) {
+                    // This token may only read: it can still download.
+                    Err(e) if matches!(status_of(&e), Some(403 | 404)) => {}
                     Err(e) if e.downcast_ref::<RefMoved>().is_none() => return Err(e),
                     _ => changed = true,
                 }

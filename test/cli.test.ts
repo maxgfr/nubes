@@ -341,6 +341,37 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(await nubes(a, ["status"], "laptop", "test-token", pass)).toContain("would upload 1");
   });
 
+  test("a version 1 folder can be pulled with a token that only reads; a full sync rewrites it", async () => {
+    const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
+    const [a, b] = [folder(), folder()];
+    write(a, "pin.txt", "1234");
+    await nubes(a, ["init", repo, "--encrypt"], "laptop", "test-token", pass);
+    await nubes(b, ["init", repo], "desk", "test-token", pass);
+    await nubes(a, ["sync"]);
+    asVersion1(repo, { "pin.txt": "1234" });
+    const before = fake.files(repo);
+    fake.tokens.add("read-only");
+    fake.readOnly.add("read-only");
+    await nubes(b, ["pull"], "desk", "read-only");
+    expect(read(b, "pin.txt")).toBe("1234");
+    // Nothing to send: `sync` goes on too, and `pull` never writes.
+    expect(await nubes(b, ["sync"], "desk", "read-only")).toContain("up to date");
+    await nubes(b, ["pull"], "desk");
+    expect(fake.files(repo)).toEqual(before);
+    write(b, "new.txt", "new");
+    await expect(nubes(b, ["sync"], "desk", "read-only")).rejects.toThrow(/not accessible/);
+
+    await nubes(b, ["sync"], "desk");
+    expect(JSON.parse(fake.files(repo)[".nubes/manifest.json"] as string).version).toBe(2);
+    // Sealed, a new device needs the passphrase to pull, and still writes nothing.
+    const c = folder();
+    await nubes(c, ["init", repo], "phone", "test-token", pass);
+    await nubes(c, ["lock"]);
+    await expect(nubes(c, ["pull"], "phone", "read-only")).rejects.toThrow(/nubes unlock/);
+    await nubes(c, ["pull"], "phone", "read-only", pass);
+    expect(read(c, "new.txt")).toBe("new");
+  });
+
   test("the key of another branch's folder is never used to write, nor deleted", async () => {
     const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
     const a = folder();

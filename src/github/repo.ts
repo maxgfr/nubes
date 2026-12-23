@@ -10,7 +10,7 @@
  * `Remote` in cli/src/github.rs.
  */
 import type { Cipher } from "../crypto";
-import { GitHub, RefMovedError, type TreeChange } from "./client";
+import { GitHub, GitHubError, RefMovedError, type TreeChange } from "./client";
 
 export interface RepoTarget {
   /** `owner/name`. */
@@ -441,12 +441,16 @@ export class Remote {
       throw new NoLongerEncryptedError(this.target.full);
   }
 
-  /** Rewrites an `outdated` manifest in the current version; if someone else commits first, the next change does it. */
+  /**
+   * Rewrites an `outdated` manifest in the current version. If someone else
+   * commits first, or the token may only read, a later change does it.
+   */
   async upgradeManifest(state: RemoteState): Promise<void> {
     try {
       await this.commit([], "nubes: seal the content ids of the manifest", state);
     } catch (err) {
-      if (!(err instanceof RefMovedError)) throw err;
+      const readOnly = err instanceof GitHubError && (err.status === 403 || err.status === 404);
+      if (!readOnly && !(err instanceof RefMovedError)) throw err;
     }
   }
 

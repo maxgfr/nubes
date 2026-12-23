@@ -63,7 +63,8 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
   sealed: base64 of a pqbox AEAD ciphertext (XChaCha20-Poly1305) under
   `HKDF-SHA-256(<pqbox secret key>, info = "nubes/v2/manifest-key")`, with
   associated data `nubes/v2/plain-id\n<blobSha>\n<path>` (so it opens for that
-  blob and that path only; one that does not open makes the folder refused).
+  blob and that path only; one that does not open makes the folder refused,
+  except by `nubes log` and `nubes restore`, to get back what it was before).
   A keyed hash would hide it as well, but the plain id is needed back: the
   engine compares it with the local files', as in a plain folder, and a
   download is checked against it. An entry that does not change keeps its
@@ -76,7 +77,8 @@ files there). A folder is encrypted when it holds `.nubes/key.json`:
   `id`: a reader could check a guess of a file's content. It is still read, in
   old commits too. A device with the key rewrites it in version 2 before its
   next change, or when it joins a pool with `nubes init` (one more commit in
-  each repository, no file touched); older commits keep it. A
+  each repository, no file touched); older commits keep it. `nubes pull` and
+  `nubes status` do not, nor does a token that may only read. A
   nubes that only knows version 1 refuses version 2 without writing anything
   (its CLI says ``invalid manifest: missing field `plainSha` ``: it reads the
   entries before the version; its web app names the version), and a commit it had prepared on the earlier state is refused by GitHub (the

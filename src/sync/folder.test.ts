@@ -106,6 +106,47 @@ describe("folder sync", () => {
     expect([...files.keys()]).toEqual(["one.txt"]);
   });
 
+  test("a version 1 folder is still downloaded with a token that only reads", async () => {
+    const fake = createFakeGitHub({ tokens: ["test-token", "read-only"] });
+    fake.readOnly.add("read-only");
+    fake.addRepo("octo/files");
+    const target = { full: "octo/files", branch: "main", prefix: "" };
+    const open = (token: string) =>
+      new Pool(
+        new GitHub(token, {
+          api: "https://api.test",
+          fetch: (input, init) => fake.handle(new Request(input, init)),
+          sleep: async () => {},
+        }),
+        null,
+        target,
+      );
+    const pool = open("test-token");
+    const data = new TextEncoder().encode("one");
+    const plainSha = gitBlobSha(data);
+    const key = await pool.initEncryption("correct horse battery staple");
+    await pool.apply(async (s) => {
+      await pool.put(data, plainSha, s, "a.txt");
+      return [{ path: "a.txt", sha: plainSha }];
+    }, "add");
+    const manifest = JSON.parse(fake.files("octo/files")[".nubes/manifest.json"] as string);
+    const { size, blobSha } = manifest.files["a.txt"];
+    const v1 = { version: 1, files: { "a.txt": { plainSha, size, blobSha } } };
+    fake.push("octo/files", { ".nubes/manifest.json": JSON.stringify(v1) });
+
+    const files = new Map<string, string>();
+    const linked = {
+      handle: directory(files) as unknown as FileSystemDirectoryHandle,
+      name: "root",
+      base: { head: null, files: {} },
+      lastSync: 0,
+    };
+    const reader = open("read-only");
+    reader.cipher = key;
+    await syncFolder(reader, linked, "laptop");
+    expect([...files]).toEqual([["a.txt", "one"]]);
+  });
+
   for (const version of [2, 1])
     test(`a locked folder is not synced: nothing changes on either side (manifest version ${version})`, async () => {
       const fake = createFakeGitHub();

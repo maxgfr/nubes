@@ -196,11 +196,21 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
         if ps.encrypted() {
             folder.remember_encrypted()?;
         }
-        if opts.dry_run && ps.locked() {
-            pool.unlock(&ps)?;
-            ps = pool.state(&device, &stamp)?;
-        }
-        if !opts.dry_run {
+        if opts.dry_run || opts.direction == Direction::Pull {
+            // Nothing is written to get ready: a token that may only read is
+            // enough, and an old manifest stays for the next sync. The key is
+            // needed to compare a sealed manifest, and to download from any
+            // encrypted folder.
+            if ps.locked() || !opts.dry_run {
+                pool.unlock(&ps)?;
+            }
+            if ps.locked() {
+                ps = pool.state(&device, &stamp)?;
+                if ps.locked() {
+                    continue; // the key file changed meanwhile
+                }
+            }
+        } else {
             let mut ready = false;
             for _ in 0..3 {
                 ready = !pool.ready(&ps)?;
