@@ -79,6 +79,7 @@ beforeEach(() => {
   // With the files kept to be sent again: a test never sends those of the one before.
   state.uploads.value = [];
   state.clearFinishedUploads();
+  state.unsaved.value = [];
   state.toasts.value = [];
   state.online.value = true;
   state.link.value = LINK;
@@ -623,6 +624,7 @@ describe("a repository emptied, or taken away", () => {
     const caches = fakeCaches();
     const copies = () => caches.get("nubes-pins:octo/files#main#")?.size ?? 0;
     await state.refresh(true);
+    await Bun.sleep(0); // the update of the offline copies it starts
     state.pins.value = [""];
     expect(await state.updatePins()).toBe(true);
     expect(copies()).toBe(1);
