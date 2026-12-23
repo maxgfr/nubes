@@ -471,6 +471,8 @@ input:focus-visible {
   margin: 0 auto;
   padding: 16px 16px calc(120px + var(--safe-bottom));
   display: grid;
+  /* Not `auto`: a long file name would make the whole page wider than a phone. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-content: start;
 }
