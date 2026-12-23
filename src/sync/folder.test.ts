@@ -41,7 +41,7 @@ function directory(files: Map<string, string>) {
       for (const name of files.keys()) yield [name, file(name)];
     },
     getFileHandle: async (name: string, o?: { create?: boolean }) => {
-      if (!files.has(name) && !o?.create) throw new Error(`no ${name}`);
+      if (!files.has(name) && !o?.create) throw new DOMException(`no ${name}`, "NotFoundError");
       return file(name);
     },
     removeEntry: async (name: string) => void files.delete(name),
@@ -111,6 +111,86 @@ describe("files that cannot be read any more", () => {
     fake.push("octo/box-2", { "two.txt": null });
     await again();
     expect([...files.keys()]).toEqual(["one.txt"]);
+  });
+});
+
+describe("a file saved here while the sync downloads", () => {
+  /** A synced folder; `during` runs when the next blob is asked for. */
+  async function synced(before: Record<string, string>) {
+    const fake = createFakeGitHub();
+    fake.addRepo("octo/files");
+    let during: (() => void) | null = null;
+    const gh = new GitHub("test-token", {
+      api: "https://api.test",
+      fetch: (input, init) => {
+        const req = new Request(input, init);
+        if (req.method === "GET" && req.url.includes("/git/blobs/")) {
+          during?.();
+          during = null;
+        }
+        return fake.handle(req);
+      },
+      sleep: async () => {},
+    });
+    const pool = new Pool(gh, null, { full: "octo/files", branch: "main", prefix: "" });
+    const files = new Map(Object.entries(before));
+    const linked = {
+      handle: directory(files) as unknown as FileSystemDirectoryHandle,
+      name: "root",
+      base: { head: null, files: {} },
+      lastSync: 0,
+    };
+    await syncFolder(pool, linked, "laptop");
+    return {
+      fake,
+      files,
+      sync: (fn?: () => void) => {
+        during = fn ?? null;
+        return syncFolder(pool, linked, "laptop");
+      },
+    };
+  }
+  const copies = (files: Iterable<string>) => [...files].filter((p) => p.includes(".conflict-"));
+
+  test("is not replaced: the next sync keeps both", async () => {
+    const { fake, files, sync } = await synced({ "a.txt": "one" });
+    fake.push("octo/files", { "a.txt": "from the phone" });
+    const res = await sync(() => files.set("a.txt", "typed just now"));
+    expect(res.left).toEqual(["a.txt"]);
+    expect(files.get("a.txt")).toBe("typed just now");
+
+    expect((await sync()).left).toEqual([]);
+    expect(files.get("a.txt")).toBe("from the phone");
+    expect(copies(files.keys()).map((p) => files.get(p))).toEqual(["typed just now"]);
+  });
+
+  test("nor when it did not exist before, or was to be deleted", async () => {
+    const { fake, files, sync } = await synced({ "z.txt": "old" });
+    fake.push("octo/files", { "a.txt": "from the phone", "z.txt": null });
+    const res = await sync(() => {
+      files.set("a.txt", "made here");
+      files.set("z.txt", "edited here");
+    });
+    expect(res.left.sort()).toEqual(["a.txt", "z.txt"]);
+    expect(files.get("a.txt")).toBe("made here");
+    expect(files.get("z.txt")).toBe("edited here");
+    await sync();
+    expect(fake.files("octo/files")["z.txt"]).toBe("edited here");
+    expect([...files.values()].sort()).toEqual(["edited here", "from the phone", "made here"]);
+  });
+
+  test("nor in a conflict: the three versions are kept", async () => {
+    const { fake, files, sync } = await synced({ "a.txt": "one" });
+    fake.push("octo/files", { "a.txt": "from the phone" });
+    files.set("a.txt", "first edit");
+    const res = await sync(() => files.set("a.txt", "second, longer edit"));
+    expect(res.left).toEqual(["a.txt"]);
+    expect(files.get("a.txt")).toBe("second, longer edit");
+    expect(copies(Object.keys(fake.files("octo/files")))).toHaveLength(1);
+    await sync();
+    expect(Object.values(fake.files("octo/files"))).toContain("first edit");
+    expect(files.get("a.txt")).toBe("from the phone");
+    expect([...files.values()]).toContain("second, longer edit");
   });
 });
 

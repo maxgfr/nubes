@@ -472,6 +472,10 @@ export function FolderSync() {
           `Not uploaded, over GitHub's 100 MB per-file limit: ${fresh.slice(0, 3).map(basename).join(", ")}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ""}`,
           "error",
         );
+      if (res.left.length > 0)
+        toast(
+          `Changed while it was being synced, left as it is until the next sync: ${res.left.slice(0, 3).join(", ")}${res.left.length > 3 ? ` and ${res.left.length - 3} more` : ""}`,
+        );
       linked.value = { ...l };
       if (res.committed || s.downloads > 0) {
         const { refresh } = await import("../state");

@@ -60,6 +60,21 @@ interface Scanned {
   mtime: number;
 }
 
+/** Whether the file is still what the scan saw (`seen`, or absent): only then can it be replaced or deleted. */
+async function unchanged(
+  root: DirHandle,
+  path: string,
+  seen: Scanned | undefined,
+): Promise<boolean> {
+  try {
+    const f = await readFile(root, path);
+    return !!seen && f.size === seen.size && f.lastModified === seen.mtime;
+  } catch (err) {
+    // Anything but "not found" (a folder of that name, a file that cannot be read) is not known to be free.
+    return !seen && (err as Error | null)?.name === "NotFoundError";
+  }
+}
+
 async function scan(root: DirHandle, base: Base, ignore: Ignore): Promise<Map<string, Scanned>> {
   const out = new Map<string, Scanned>();
   const walk = async (d: DirHandle, prefix: string) => {
@@ -106,6 +121,8 @@ function requireReadable(r: Pool, base: Base, rs: PoolState): void {
 export interface FolderSyncResult {
   plan: Plan;
   committed: boolean;
+  /** Files changed here during the sync: left as they are, for the next one. */
+  left: string[];
 }
 
 /**
@@ -195,20 +212,46 @@ export async function syncFolder(
     const get = async (sha: string) => new Blob([(await r.get(sha)) as BlobPart]);
     let d = 0;
     const toGet = p.actions.filter((a) => a.op === "download" || a.op === "conflict").length;
+    // Downloads take a while: what someone saves here meanwhile is never written over.
+    const left: string[] = [];
+    /** Conflict copies sent, but not written here: the next sync downloads them. */
+    const notHere: string[] = [];
     for (const a of p.actions) {
       if (a.op === "download") {
         progress(`Downloading ${++d}/${toGet}`);
-        const f = await writeFile(root, a.path, await get(a.sha));
+        const data = await get(a.sha);
+        if (!(await unchanged(root, a.path, local.get(a.path)))) {
+          left.push(a.path);
+          continue;
+        }
+        const f = await writeFile(root, a.path, data);
         known.set(a.path, { sha: a.sha, mtime: f.lastModified, size: f.size });
       } else if (a.op === "deleteLocal") {
+        if (!(await unchanged(root, a.path, local.get(a.path)))) {
+          left.push(a.path);
+          continue;
+        }
         await deleteFile(root, a.path);
         known.delete(a.path);
       } else if (a.op === "conflict") {
         progress(`Downloading ${++d}/${toGet}`);
-        const mine = await readFile(root, a.path);
-        const copy = await writeFile(root, a.renamedTo, mine);
+        const data = await get(a.remoteSha);
+        const seen = local.get(a.path);
+        if (
+          !(await unchanged(root, a.path, seen)) ||
+          !(await unchanged(root, a.renamedTo, undefined))
+        ) {
+          left.push(a.path);
+          notHere.push(a.renamedTo);
+          continue;
+        }
+        const copy = await writeFile(root, a.renamedTo, await readFile(root, a.path));
         known.set(a.renamedTo, { sha: a.localSha, mtime: copy.lastModified, size: copy.size });
-        const f = await writeFile(root, a.path, await get(a.remoteSha));
+        if (!(await unchanged(root, a.path, seen))) {
+          left.push(a.path);
+          continue;
+        }
+        const f = await writeFile(root, a.path, data);
         known.set(a.path, { sha: a.remoteSha, mtime: f.lastModified, size: f.size });
       }
     }
@@ -220,10 +263,17 @@ export async function syncFolder(
       const ok = k && k.sha === e.sha && k.mtime < recent;
       files[path] = { sha: e.sha, size: e.size, mtime: ok ? k.mtime : 0 };
     }
+    for (const path of notHere) delete files[path];
+    // As before this sync: the next one then sees a change made here.
+    for (const path of left) {
+      const old = l.base.files[path];
+      if (old) files[path] = { ...old, mtime: 0 };
+      else delete files[path];
+    }
     l.base = { head, files };
     l.lastSync = Date.now();
     await idbSet(key(r), l);
-    return { plan: p, committed: changes.length > 0 };
+    return { plan: p, committed: changes.length > 0, left };
   }
   throw new Error("the repository kept changing during the sync; try again");
 }
