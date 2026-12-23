@@ -101,7 +101,9 @@ pub fn scan(root: &Path, cache: &BTreeMap<String, FileState>, matcher: &Matcher)
             skipped.push(rel);
             continue;
         }
-        let meta = entry.metadata()?;
+        // std's metadata, not walkdir's own type: the sync compares these times with std's.
+        let meta = fs::symlink_metadata(entry.path())
+            .with_context(|| format!("reading {}", entry.path().display()))?;
         let (size, mtime) = (meta.len(), mtime_ns(&meta));
         let sha = match cache.get(&rel) {
             Some(c) if c.mtime != 0 && c.mtime == mtime && c.size == size => c.sha.clone(),
@@ -118,4 +120,31 @@ pub fn scan(root: &Path, cache: &BTreeMap<String, FileState>, matcher: &Matcher)
         );
     }
     Ok(Scan { files, skipped })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_files_with_the_size_and_time_that_the_sync_compares() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(root.join("a/b/deep.txt"), "deep").unwrap();
+        fs::write(root.join("top.txt"), "top").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("top.txt"), root.join("link.txt")).unwrap();
+
+        let found = scan(root, &BTreeMap::new(), &Matcher::new::<&str>(&[]).unwrap()).unwrap();
+
+        let paths: Vec<_> = found.files.keys().map(String::as_str).collect();
+        assert_eq!(paths, ["a/b/deep.txt", "top.txt"]);
+        assert!(found.skipped.is_empty());
+        for (path, file) in &found.files {
+            let meta = fs::symlink_metadata(root.join(path)).unwrap();
+            assert_eq!((file.size, file.mtime), (meta.len(), mtime_ns(&meta)));
+            assert_eq!(file.sha, hash_file(&root.join(path), meta.len()).unwrap());
+        }
+    }
 }

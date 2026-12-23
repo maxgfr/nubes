@@ -21,7 +21,7 @@ rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
-walkdir = "2"
+walkdir = "3"
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 # Cryptography: pqbox (pqbox-max sealed boxes, XChaCha20-Poly1305, Argon2id
 # key derivation, HKDF-SHA-256) and the operating system's CSPRNG. Only the
