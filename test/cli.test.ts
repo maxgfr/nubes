@@ -661,6 +661,29 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(fake.files(repo)["a.txt"]).toBe("two");
   });
 
+  test("restore never drops changes that were never synced, unless told to", async () => {
+    const a = folder();
+    write(a, "x.txt", "1");
+    await nubes(a, ["init", repo]);
+    const first = /commit (\w+)/.exec(await nubes(a, ["sync"]))?.[1] as string;
+    write(a, "x.txt", "2");
+    await nubes(a, ["sync"]);
+    const back = ["restore", "x.txt", "--at", first];
+
+    write(a, "x.txt", "3, not synced");
+    await expect(nubes(a, back)).rejects.toThrow(/never synced/);
+    expect(read(a, "x.txt")).toBe("3, not synced");
+    await nubes(a, ["sync"]);
+    await nubes(a, back);
+    expect(read(a, "x.txt")).toBe("1");
+
+    // Neither the version restored nor an edit on top of it is anywhere else but the first.
+    write(a, "x.txt", "4, not synced");
+    await expect(nubes(a, back)).rejects.toThrow(/never synced/);
+    await nubes(a, [...back, "--force"]);
+    expect(read(a, "x.txt")).toBe("1");
+  });
+
   test("push and pull go one way; restore brings back an old version", async () => {
     const a = folder();
     write(a, "x.txt", "1");

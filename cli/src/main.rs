@@ -139,6 +139,9 @@ enum Cmd {
         /// The commit to take it from (see `nubes log <path>`).
         #[arg(long)]
         at: String,
+        /// Replace the file here even if it has changes that were never synced.
+        #[arg(long)]
+        force: bool,
     },
     /// Print the agent skill (SKILL.md) for coding agents.
     Skill,
@@ -362,7 +365,7 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
         }
-        Cmd::Restore { path, at } => {
+        Cmd::Restore { path, at, force } => {
             let folder = Folder::find(&start_dir(&cli.dir)?)?;
             let gh = client(cli.api)?;
             let pool = open(&folder, &gh)?;
@@ -402,11 +405,8 @@ fn run(cli: Cli) -> Result<()> {
             if nubes_core::git_blob_sha(&data) != sha {
                 bail!("the content of {path} does not match its id {sha}");
             }
-            let dest = folder.root.join(&path);
-            if let Some(d) = dest.parent() {
-                std::fs::create_dir_all(d)?;
-            }
-            std::fs::write(&dest, data)?;
+            let current = ps.file(&path).map(|f| f.sha.as_str());
+            sync::restore(&folder, &path, &data, current, force)?;
             println!("restored {path} from {at}; run `nubes sync` to make it the current version");
         }
         Cmd::Skill => print!("{SKILL}"),

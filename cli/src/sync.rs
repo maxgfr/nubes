@@ -675,6 +675,35 @@ pub fn watch(folder: &Folder, pool: &mut Pool<'_>, interval: Duration) -> Result
     }
 }
 
+/// Writes an older version of `path` over the file here. Refused when the file
+/// has content that is nowhere else (not in the last sync, nor in `remote`, the
+/// current version), unless `force`.
+pub fn restore(
+    folder: &Folder,
+    path: &str,
+    data: &[u8],
+    remote: Option<&str>,
+    force: bool,
+) -> Result<()> {
+    let dest = folder.root.join(path);
+    let executable = match fs::symlink_metadata(&dest) {
+        Ok(m) if m.is_file() => is_exec(&m),
+        Ok(_) => bail!("{path} is not a regular file here: nothing was restored"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dest.display())),
+    };
+    if let (Some(sha), false) = (local_sha(folder, path)?, force) {
+        let state = folder.load_state()?;
+        let synced = state.files.get(path).map(|f| f.sha.as_str());
+        if synced != Some(sha.as_str()) && remote != Some(sha.as_str()) {
+            bail!("{path} has changes that were never synced, restoring would lose them: run `nubes sync` first to keep them as a version, or add --force to replace them");
+        }
+    }
+    Writer { folder, n: 0 }.write(path, data, executable)?;
+    let _ = fs::remove_dir(folder.tmp_dir());
+    Ok(())
+}
+
 /// Hash of one local file, for `restore` and tests.
 pub fn local_sha(folder: &Folder, path: &str) -> Result<Option<String>> {
     let p = folder.root.join(path);

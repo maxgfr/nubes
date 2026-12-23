@@ -111,7 +111,7 @@ nubes service install            # the same in the background, from every login
 | `nubes service install` / `status` / `uninstall` | Runs `nubes watch` for this folder from every login: a LaunchAgent on macOS (log in `.nubes/watch.log`), a `systemd --user` unit on Linux (`journalctl --user -u nubes-…`). Needs a stored token (`nubes login`) |
 | `nubes ls [folder]` | List the remote files (all the repositories of the folder) |
 | `nubes log [path]` | Commits that changed a path |
-| `nubes restore <path> --at <commit>` | Write an older version into the folder (then `nubes sync`) |
+| `nubes restore <path> --at <commit>` | Write an older version into the folder (then `nubes sync`); refused if the file has changes never synced, unless `--force` |
 | `nubes whoami` | Account and token source in use |
 | `nubes unlock` / `nubes lock` | Enter an encrypted folder's passphrase (the device then keeps its key) / forget the key. `NUBES_PASSPHRASE` works too |
 | `nubes skill` | Print the agent skill |

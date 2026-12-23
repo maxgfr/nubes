@@ -45,7 +45,7 @@ store the passphrase yourself.
 | `nubes service install` | Runs `nubes watch` for the folder in the background from every login (`status`, `uninstall`) |
 | `nubes ls [folder]` | Lists the remote files (every repository of the folder) |
 | `nubes log [path]` | Commits that changed a path |
-| `nubes restore <path> --at <commit>` | Puts an older version back in the folder (then `nubes sync`) |
+| `nubes restore <path> --at <commit>` | Puts an older version back in the folder (then `nubes sync`). Refused if the file has changes never synced: run `nubes sync` first; `--force` drops them, only if the user says so |
 
 ## Rules worth knowing
 
