@@ -1,12 +1,15 @@
 /** The settings dialog. Loaded when it is first opened. */
 import { useSignal } from "@preact/signals";
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import type { MemberSize } from "../github/pool";
 import {
   chooseRepo,
+  describeError,
+  eraseText,
   link,
   locked,
   lockFolder,
+  readableText,
   remote,
   remoteState,
   sending,
@@ -106,9 +109,39 @@ function PoolStorage(props: { sizes: MemberSize[]; max: number }) {
   );
 }
 
+/** Unsaved text of an encrypted folder would stay behind, readable: the person says what becomes of it. */
+function KeptText(props: { paths: string[]; onErase: () => void; onKeep: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  return (
+    <div
+      class="card"
+      role="alertdialog"
+      aria-label="Text left on this device"
+      tabIndex={-1}
+      ref={ref}
+    >
+      <p>
+        Text you did not save in <b>{props.paths.join(", ")}</b> is on this device, not encrypted:
+        whoever uses this browser can read it, without the passphrase.
+      </p>
+      <div class="row">
+        <button type="button" class="btn danger" onClick={props.onErase}>
+          Erase the text
+        </button>
+        <button type="button" class="btn" onClick={props.onKeep}>
+          Keep it on this device
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function Settings(props: { onClose: () => void }) {
   const device = useSignal(deviceName());
   const leaving = useSignal(false);
+  const kept = useSignal<{ paths: string[]; go: () => unknown } | null>(null);
+  const failed = useSignal<string | null>(null);
   const l = link.value;
   /** Leaves the folder; asks once more while files are on their way. */
   const leave = (go: () => Promise<void>) => {
@@ -116,8 +149,25 @@ export function Settings(props: { onClose: () => void }) {
       leaving.value = true;
       return;
     }
+    void askText(go);
+  };
+  /** Goes, once what becomes of the text left on this device is chosen. */
+  const askText = async (go: () => unknown) => {
+    const paths = await readableText();
+    if (paths.length > 0) kept.value = { paths, go };
+    else done(go);
+  };
+  const done = (go: () => unknown) => {
     props.onClose();
     void go();
+  };
+  const erase = async (paths: string[], go: () => unknown) => {
+    try {
+      await eraseText(paths);
+      done(go);
+    } catch (err) {
+      failed.value = `The text could not be erased, it is still on this device. ${describeError(err)}`;
+    }
   };
   return (
     <Modal title="Settings" onClose={props.onClose}>
@@ -172,6 +222,18 @@ export function Settings(props: { onClose: () => void }) {
             press the button again to leave anyway.
           </p>
         )}
+        {kept.value && (
+          <KeptText
+            paths={kept.value.paths}
+            onErase={() => kept.value && void erase(kept.value.paths, kept.value.go)}
+            onKeep={() => kept.value && done(kept.value.go)}
+          />
+        )}
+        {failed.value && (
+          <p class="error" role="alert">
+            {failed.value}
+          </p>
+        )}
         {remoteState.value?.encrypted && (
           <div class="row between">
             <span>
@@ -183,14 +245,7 @@ export function Settings(props: { onClose: () => void }) {
               </span>
             </span>
             {!locked.value && (
-              <button
-                type="button"
-                class="btn small"
-                onClick={() => {
-                  lockFolder();
-                  props.onClose();
-                }}
-              >
+              <button type="button" class="btn small" onClick={() => void askText(lockFolder)}>
                 Forget the key here
               </button>
             )}

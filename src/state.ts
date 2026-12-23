@@ -398,6 +398,28 @@ export async function keepText(
   }
 }
 
+/**
+ * The files of an encrypted folder whose unsaved text is on this device,
+ * readable without the passphrase; none for a folder that is not encrypted.
+ */
+export async function readableText(): Promise<string[]> {
+  const l = link.value;
+  if (!l || !remoteState.value?.encrypted) return [];
+  const paths = [...unsaved.value, ...(await loadDrafts(l))].map((d) => d.path);
+  return [...new Set(paths)];
+}
+
+/** Erases the unsaved text of these files. Throws when the device refuses: it is still there. */
+export async function eraseText(paths: string[]): Promise<void> {
+  const l = link.value;
+  if (!l) return;
+  const list = await changeDrafts(
+    l,
+    paths.map((p) => [p, null]),
+  );
+  if (link.value === l) unsaved.value = list;
+}
+
 /** Closing or reloading the page now would lose something. */
 export const wouldLose = () => sending.value || textAtRisk || storingText;
 

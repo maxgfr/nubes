@@ -100,7 +100,9 @@
   IndexedDB, the files of folders marked "Keep offline" in Cache Storage (all
   of them decrypted, for an encrypted folder). Signing out erases the listing
   and the offline files; files added offline and not sent yet stay until they
-  are, text not saved until you save or discard it.
+  are, text not saved until you save or discard it. Before signing out of an
+  encrypted folder, leaving it or forgetting its key, the page says which
+  files have such text and asks whether to erase or keep it.
 
 ## CLI
 
