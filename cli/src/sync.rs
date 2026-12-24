@@ -1,7 +1,7 @@
 //! Runs a sync: plan with nubes-core, apply the remote side (one commit per
 //! repository that changes), then the local side, then store the new base.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,8 @@ pub struct Outcome {
     pub plan: Plan,
     /// `(repository, commit)` for each repository that changed.
     pub commits: Vec<(String, String)>,
+    /// Links here in the place of files of the repository, left as they are there.
+    pub links: BTreeSet<String>,
 }
 
 pub fn base_snapshot(state: &State) -> Snapshot {
@@ -61,6 +63,11 @@ fn local_snapshot(files: &BTreeMap<String, LocalFile>) -> Snapshot {
             )
         })
         .collect()
+}
+
+/// The line for a link of [`Outcome::links`], for `status` and `sync`.
+pub fn describe_link(path: &str) -> String {
+    format!("- {path}: a link here, left as it is in the repository (nubes does not follow links)")
 }
 
 /// One line per action, for `status` and `sync`.
@@ -145,12 +152,14 @@ fn unchanged_since_scan(root: &Path, path: &str, scanned: Option<&LocalFile>) ->
     }
 }
 
-/// Whether a folder on the way to `path` is a link here. The scan does not
-/// follow links: a file written there would be outside the folder, and look
-/// deleted at the next sync.
-fn behind_link(root: &Path, path: &str) -> bool {
+/// The link here at `path`, or on the way to it. The scan does not follow
+/// links: what is behind one is not deleted, only out of sight, and a file
+/// written there would be outside the folder.
+fn link_over<'a>(root: &Path, path: &'a str) -> Option<&'a str> {
     path.match_indices('/')
-        .any(|(i, _)| root.join(&path[..i]).is_symlink())
+        .map(|(i, _)| &path[..i])
+        .chain([path])
+        .find(|p| root.join(p).is_symlink())
 }
 
 struct Writer<'a> {
@@ -293,10 +302,29 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
         for s in &local.skipped {
             eprintln!("- {s}: skipped, not a valid nubes path");
         }
+        let (mut base, mut remote) = (base_snapshot(&state), ps.view.files.clone());
+        // Files changed here during the sync, or behind a link: left for the next one.
+        let mut left: Vec<String> = Vec::new();
+        let mut links = BTreeSet::new();
+        for path in base.keys().chain(remote.keys()) {
+            if local.files.contains_key(path) || matcher.is_ignored(path) {
+                continue;
+            }
+            if let Some(link) = link_over(&folder.root, path) {
+                if remote.contains_key(path) {
+                    links.insert(link.to_string());
+                }
+                left.push(path.clone());
+            }
+        }
+        for path in &left {
+            base.remove(path);
+            remote.remove(path);
+        }
         let input = PlanInput {
-            base: base_snapshot(&state),
+            base,
             local: local_snapshot(&local.files),
-            remote: ps.view.files.clone(),
+            remote,
             direction: opts.direction,
             ignore: ignore.clone(),
             device: device.clone(),
@@ -309,6 +337,7 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
             return Ok(Outcome {
                 plan: p,
                 commits: Vec::new(),
+                links,
             });
         }
 
@@ -432,8 +461,6 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
             })
         };
         let mut writer = Writer { folder, n: 0 };
-        // Files changed here during the sync, left for the next one.
-        let mut left: Vec<String> = Vec::new();
         // Conflict copies sent but not written here: the next sync downloads them.
         let mut not_here: Vec<String> = Vec::new();
         // Deletions first: a file can take the place of a folder, or of the same
@@ -442,8 +469,9 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
             (p.actions.iter()).partition(|a| matches!(a, Action::DeleteLocal { .. }));
         for a in gone.into_iter().chain(others) {
             match a {
-                Action::Download { path, .. } if behind_link(&folder.root, path) => {
-                    eprintln!("! {path} not written: a folder on its way is a link here, and nubes does not follow links");
+                Action::Download { path, .. } if link_over(&folder.root, path).is_some() => {
+                    // Made since the scan.
+                    eprintln!("! {path} not written: a link here is in its place, and nubes does not follow links");
                     left.push(path.clone());
                 }
                 Action::Download { path, sha, .. } => {
@@ -559,7 +587,11 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
         }
         folder.save_state(&next)?;
         let _ = fs::remove_dir(folder.tmp_dir());
-        return Ok(Outcome { commits, plan: p });
+        return Ok(Outcome {
+            commits,
+            plan: p,
+            links,
+        });
     }
     bail!("the repository kept changing during the sync; try again")
 }
@@ -587,8 +619,8 @@ fn local_changed(folder: &Folder) -> Result<Option<BTreeMap<String, LocalFile>>>
     Ok(changed.then_some(local.files))
 }
 
-/// One sync, its result told; false if it failed.
-fn sync_once(folder: &Folder, pool: &mut Pool<'_>) -> bool {
+/// One sync, its result told; false if it failed. `links`: those already told.
+fn sync_once(folder: &Folder, pool: &mut Pool<'_>, links: &mut BTreeSet<String>) -> bool {
     let opts = Options {
         direction: Direction::Both,
         dry_run: false,
@@ -596,6 +628,10 @@ fn sync_once(folder: &Folder, pool: &mut Pool<'_>) -> bool {
     };
     match run(folder, pool, &opts) {
         Ok(out) => {
+            for path in out.links.difference(links) {
+                println!("{}", describe_link(path));
+            }
+            *links = out.links;
             for a in &out.plan.actions {
                 println!("{}", describe(a));
             }
@@ -657,12 +693,13 @@ pub fn watch(folder: &Folder, pool: &mut Pool<'_>, interval: Duration) -> Result
     let mut next_scan = Instant::now() + rescan;
     let mut pending = true; // the first round always syncs
     let mut failed = false;
+    let mut links = BTreeSet::new();
     // What the last sync was given and could not send (refused, too large):
     // the same files are no reason to sync again at once.
     let mut tried = None;
     loop {
         if pending {
-            failed = !sync_once(folder, pool);
+            failed = !sync_once(folder, pool, &mut links);
             // Edits made during the sync are caught by the check below
             // (the sync's own writes match the new base: no second sync).
             pending = false;

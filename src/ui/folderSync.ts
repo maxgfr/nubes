@@ -8,6 +8,12 @@ import { basename } from "./format";
 
 /** Files already reported as too large to upload, during this visit. */
 const reportedTooLarge = new Set<string>();
+/** Links already reported, during this visit. */
+const reportedLinks = new Set<string>();
+
+/** The first three, and how many more. */
+const some = (list: string[]) =>
+  `${list.slice(0, 3).join(", ")}${list.length > 3 ? ` and ${list.length - 3} more` : ""}`;
 
 /** Syncs and tells the outcome (`ask`: asked by a click, not an automatic run); whether the listing changed. */
 export async function syncAndTell(
@@ -33,12 +39,18 @@ export async function syncAndTell(
     );
   if (fresh.length > 0)
     toast(
-      `Not uploaded, over GitHub's 100 MB per-file limit: ${fresh.slice(0, 3).map(basename).join(", ")}${fresh.length > 3 ? ` and ${fresh.length - 3} more` : ""}`,
+      `Not uploaded, over GitHub's 100 MB per-file limit: ${some(fresh.map(basename))}`,
       "error",
     );
   if (res.left.length > 0)
     toast(
-      `Changed while it was being synced, left as it is until the next sync: ${res.left.slice(0, 3).join(", ")}${res.left.length > 3 ? ` and ${res.left.length - 3} more` : ""}`,
+      `Changed while it was being synced, left as it is until the next sync: ${some(res.left)}`,
+    );
+  const links = res.links.filter((p) => ask || !reportedLinks.has(p));
+  for (const p of res.links) reportedLinks.add(p);
+  if (links.length > 0)
+    toast(
+      `A link here, left as it is in the repository (nubes does not follow links): ${some(links)}`,
     );
   return res.committed || s.downloads > 0;
 }

@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -695,10 +696,51 @@ describe.skipIf(!has)("nubes CLI", () => {
     await nubes(a, ["init", repo]);
     await nubes(a, ["sync"]);
     fake.push(repo, { "photos/1.jpg": "from the phone" });
-    expect(await nubes(a, ["sync"])).toContain("photos/1.jpg");
+    expect(await nubes(a, ["sync"])).toContain("- photos: a link here");
     await nubes(a, ["sync"]);
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(fake.files(repo)["photos/1.jpg"]).toBe("from the phone");
+  });
+
+  test("a synced file or folder replaced by a link here is not deleted for everyone", async () => {
+    const a = folder();
+    const elsewhere = folder();
+    write(a, "notes.txt", "N");
+    write(a, "photos/1.jpg", "one");
+    write(a, "photos/2.jpg", "two");
+    write(a, "gone.txt", "G");
+    await nubes(a, ["init", repo]);
+    await nubes(a, ["sync"]);
+    // Moved to another disk, a link left in their place.
+    renameSync(join(a, "photos"), join(elsewhere, "photos"));
+    symlinkSync(join(elsewhere, "photos"), join(a, "photos"));
+    renameSync(join(a, "notes.txt"), join(elsewhere, "notes.txt"));
+    symlinkSync(join(elsewhere, "notes.txt"), join(a, "notes.txt"));
+
+    const lines = (out: string) => out.split("\n").filter((l) => /photos|notes/.test(l));
+    const told = [
+      "- notes.txt: a link here, left as it is in the repository (nubes does not follow links)",
+      "- photos: a link here, left as it is in the repository (nubes does not follow links)",
+    ];
+    for (const args of [["status"], ["sync", "--dry-run"], ["push"], ["pull"], ["sync"], ["sync"]])
+      expect([args, lines(await nubes(a, args)).sort()]).toEqual([args, told]);
+    const kept = { "notes.txt": "N", "photos/1.jpg": "one", "photos/2.jpg": "two" };
+    expect(fake.files(repo)).toMatchObject(kept);
+
+    // What changes there meanwhile does not go through the link; the rest syncs.
+    fake.push(repo, { "photos/1.jpg": "new", "photos/2.jpg": null, "notes.txt": "new" });
+    rmSync(join(a, "gone.txt"));
+    expect(lines(await nubes(a, ["sync"])).sort()).toEqual(told);
+    expect(fake.files(repo)["gone.txt"]).toBeUndefined();
+    expect(fake.files(repo)).toMatchObject({ "photos/1.jpg": "new", "notes.txt": "new" });
+    expect([read(elsewhere, "photos/1.jpg"), read(elsewhere, "notes.txt")]).toEqual(["one", "N"]);
+
+    // The files back in place of the links: compared with the last sync before them.
+    rmSync(join(a, "photos"));
+    renameSync(join(elsewhere, "photos"), join(a, "photos"));
+    expect(await nubes(a, ["sync"])).not.toContain("conflict");
+    expect(read(a, "photos/1.jpg")).toBe("new");
+    expect(existsSync(join(a, "photos/2.jpg"))).toBe(false);
   });
 
   test.skipIf(process.platform === "win32")(

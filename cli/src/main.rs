@@ -607,12 +607,15 @@ fn sync_cmd(
             quiet: false,
         },
     )?;
+    for path in &out.links {
+        println!("{}", sync::describe_link(path));
+    }
     for a in &out.plan.actions {
         println!("{}", sync::describe(a));
     }
     let s = &out.plan.summary;
     let short = |c: &str| c[..7.min(c.len())].to_string();
-    if out.plan.actions.is_empty() && out.commits.is_empty() {
+    if out.plan.actions.is_empty() && out.commits.is_empty() && out.links.is_empty() {
         println!("up to date");
     } else if dry_run {
         println!(

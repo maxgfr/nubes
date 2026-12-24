@@ -1,6 +1,19 @@
 /** Folder sync of an encrypted pool: nothing in clear, nothing deleted, when a repository lost its key. */
 import { describe, expect, mock, setDefaultTimeout, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakeGitHub } from "../../test/fake-github";
 
@@ -27,6 +40,7 @@ loadEngineSync(readFileSync(join(import.meta.dir, "../engine/pkg/nubes_engine_bg
 
 /** A flat directory in memory, as the File System Access API shows it. */
 function directory(files: Map<string, string>) {
+  const folders = new Set<string>();
   const file = (name: string) => ({
     kind: "file" as const,
     getFile: async () => new File([files.get(name) ?? ""], name, { lastModified: 1 }),
@@ -45,7 +59,59 @@ function directory(files: Map<string, string>) {
       if (!files.has(name) && !o?.create) throw new DOMException(`no ${name}`, "NotFoundError");
       return file(name);
     },
-    removeEntry: async (name: string) => void files.delete(name),
+    getDirectoryHandle: async (name: string, o?: { create?: boolean }) => {
+      if (files.has(name)) throw new DOMException(`${name} is a file`, "TypeMismatchError");
+      if (o?.create) folders.add(name);
+      if (!folders.has(name)) throw new DOMException(`no ${name}`, "NotFoundError");
+      return directory(new Map());
+    },
+    removeEntry: async (name: string) => void (folders.delete(name) || files.delete(name)),
+  };
+}
+
+/**
+ * A directory on the disk, as Chromium shows it: a link is not listed, and not found when it is
+ * read, but nothing can be created in its place (a link to a folder is followed then).
+ */
+function onDisk(dir: string) {
+  const at = (name: string) => lstatSync(join(dir, name), { throwIfNoEntry: false });
+  const refuse = (name: string, why: string) => {
+    throw new DOMException(name, why);
+  };
+  const file = (name: string) => ({
+    kind: "file" as const,
+    getFile: async () =>
+      new File([readFileSync(join(dir, name))], name, {
+        lastModified: Math.floor(statSync(join(dir, name)).mtimeMs),
+      }),
+    createWritable: async () => ({
+      write: async (d: Blob) => writeFileSync(join(dir, name), await d.text()),
+      close: async () => {},
+    }),
+  });
+  return {
+    name: "root",
+    kind: "directory" as const,
+    async *entries(): AsyncGenerator<[string, unknown]> {
+      for (const e of readdirSync(dir, { withFileTypes: true }))
+        if (e.isDirectory()) yield [e.name, onDisk(join(dir, e.name))];
+        else if (e.isFile()) yield [e.name, file(e.name)];
+    },
+    getFileHandle: async (name: string, o?: { create?: boolean }) => {
+      if (at(name)?.isDirectory()) refuse(name, "TypeMismatchError");
+      if (!at(name)?.isFile() && !o?.create) refuse(name, "NotFoundError");
+      return file(name);
+    },
+    getDirectoryHandle: async (name: string, o?: { create?: boolean }) => {
+      if (at(name)?.isFile()) refuse(name, "TypeMismatchError");
+      if (!at(name)?.isDirectory() && !o?.create) refuse(name, "NotFoundError");
+      if (!at(name)) mkdirSync(join(dir, name));
+      if (!statSync(join(dir, name), { throwIfNoEntry: false })?.isDirectory())
+        refuse(name, "InvalidStateError");
+      return onDisk(join(dir, name));
+    },
+    removeEntry: async (name: string) =>
+      at(name)?.isDirectory() ? rmdirSync(join(dir, name)) : rmSync(join(dir, name)),
   };
 }
 
@@ -202,6 +268,74 @@ describe("a file saved here while the sync downloads", () => {
     expect(Object.values(fake.files("octo/files"))).toContain("first edit");
     expect(files.get("a.txt")).toBe("from the phone");
     expect([...files.values()]).toContain("second, longer edit");
+  });
+});
+
+describe("a synced file or folder replaced by a link here", () => {
+  test("is not deleted for everyone, nor written through the link", async () => {
+    const top = mkdtempSync(join(tmpdir(), "nubes-link-"));
+    const [root, elsewhere] = [join(top, "root"), join(top, "elsewhere")];
+    try {
+      for (const d of [root, join(root, "photos"), join(root, "empty"), elsewhere]) mkdirSync(d);
+      const contents = {
+        "notes.txt": "N",
+        "photos/1.jpg": "one",
+        "empty/x.txt": "X",
+        "gone.txt": "G",
+        "old/deep/gone.txt": "G",
+      };
+      mkdirSync(join(root, "old/deep"), { recursive: true });
+      for (const [p, text] of Object.entries(contents)) writeFileSync(join(root, p), text);
+      const fake = createFakeGitHub();
+      fake.addRepo("octo/files");
+      const gh = new GitHub("test-token", {
+        api: "https://api.test",
+        fetch: (input, init) => fake.handle(new Request(input, init)),
+        sleep: async () => {},
+      });
+      const pool = new Pool(gh, null, { full: "octo/files", branch: "main", prefix: "" });
+      const linked = {
+        handle: onDisk(root) as unknown as FileSystemDirectoryHandle,
+        name: "root",
+        base: { head: null, files: {} },
+        lastSync: 0,
+      };
+      const sync = () => syncFolder(pool, linked, "laptop");
+      await sync();
+      expect(fake.files("octo/files")).toMatchObject(contents);
+
+      for (const p of ["photos", "notes.txt", "empty"]) {
+        renameSync(join(root, p), join(elsewhere, p));
+        symlinkSync(join(elsewhere, p), join(root, p));
+      }
+      rmSync(join(elsewhere, "empty/x.txt"));
+      rmSync(join(root, "gone.txt"));
+      rmSync(join(root, "old"), { recursive: true });
+      const { "gone.txt": _a, "old/deep/gone.txt": _b, ...kept } = contents;
+      const { links } = await sync();
+      const { ".nubes/meta.json": _meta, ...there } = fake.files("octo/files");
+      expect(there).toEqual(kept);
+      expect(links.sort()).toEqual(["empty", "notes.txt", "photos"]);
+
+      fake.push("octo/files", { "photos/1.jpg": "new", "photos/2.jpg": "2", "notes.txt": "new" });
+      const res = await sync();
+      expect([res.links.sort(), res.left]).toEqual([["empty", "notes.txt", "photos"], []]);
+      expect(fake.files("octo/files")).toMatchObject({ "photos/1.jpg": "new", "notes.txt": "new" });
+      // Here: the links as they were, and nothing left behind by the check.
+      expect(readdirSync(root).sort()).toEqual(["empty", "notes.txt", "photos"]);
+      for (const p of readdirSync(root))
+        expect(lstatSync(join(root, p)).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(elsewhere, "notes.txt"), "utf8")).toBe("N");
+      expect(readFileSync(join(elsewhere, "photos/1.jpg"), "utf8")).toBe("one");
+      expect(readdirSync(join(elsewhere, "photos"))).toEqual(["1.jpg"]);
+
+      // The folder back in place of its link: it is only behind.
+      rmSync(join(root, "photos"));
+      renameSync(join(elsewhere, "photos"), join(root, "photos"));
+      expect((await sync()).plan.summary).toMatchObject({ downloads: 2, conflicts: 0, uploads: 0 });
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
   });
 });
 

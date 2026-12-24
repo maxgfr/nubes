@@ -99,6 +99,50 @@ async function scan(root: DirHandle, base: Base, ignore: Ignore): Promise<Map<st
 }
 
 /**
+ * Whether something the browser does not show takes this name: Chromium lists no link, and answers
+ * that there is nothing when asked for one. Only a folder that can be made there, seen, then
+ * removed again tells that the name is free. In doubt, it is taken.
+ */
+async function hidden(d: DirHandle, name: string): Promise<boolean> {
+  try {
+    await d.getDirectoryHandle(name, { create: true });
+    // Of a link to a folder, the line above gives that folder: this one does not find it.
+    await d.getDirectoryHandle(name);
+    await d.removeEntry(name);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** The link here at `path`, or on the way to it, if any. `known`: what was already found, by path. */
+async function linkOver(
+  root: DirHandle,
+  path: string,
+  known: Map<string, boolean>,
+): Promise<string | null> {
+  const parts = path.split("/");
+  let d = root;
+  for (const [i, name] of parts.entries()) {
+    const at = parts.slice(0, i + 1).join("/");
+    let link = known.get(at);
+    if (link === undefined) {
+      try {
+        if (i === parts.length - 1) await d.getFileHandle(name);
+        else d = await d.getDirectoryHandle(name);
+        continue;
+      } catch (err) {
+        // Else something is there, and shown: a file in place of a folder, or the reverse.
+        link = (err as Error | null)?.name === "NotFoundError" && (await hidden(d, name));
+      }
+      known.set(at, link);
+    }
+    return link ? at : null;
+  }
+  return null;
+}
+
+/**
  * Files that cannot be read look like files that were deleted: refused, or
  * the sync would delete them here too.
  */
@@ -161,6 +205,8 @@ export interface FolderSyncResult {
   committed: boolean;
   /** Files changed here during the sync: left as they are, for the next one. */
   left: string[];
+  /** Links here in the place of files of the repository, left as they are there. */
+  links: string[];
 }
 
 /**
@@ -195,8 +241,19 @@ export async function syncFolder(
     const ignore = new Ignore(ignoreText);
     progress("Reading the folder");
     let local: Map<string, Scanned>;
+    // Behind a link, a file is not deleted, only out of sight: nothing is done for it.
+    const behind = new Set<string>();
+    const links = new Set<string>();
     try {
       local = await scan(root, l.base, ignore);
+      const known = new Map<string, boolean>();
+      for (const path of new Set([...Object.keys(l.base.files), ...rs.files.keys()])) {
+        if (local.has(path) || ignore.isIgnored(path)) continue;
+        const link = await linkOver(root, path, known);
+        if (link === null) continue;
+        behind.add(path);
+        if (rs.files.has(path)) links.add(link);
+      }
     } finally {
       ignore.free();
     }
@@ -212,7 +269,7 @@ export async function syncFolder(
     }
     const snap = (m: Iterable<[string, { sha: string; size: number }]>): Snapshot => {
       const o: Snapshot = {};
-      for (const [p, e] of m) o[p] = { sha: e.sha, size: e.size };
+      for (const [p, e] of m) if (!behind.has(p)) o[p] = { sha: e.sha, size: e.size };
       return o;
     };
     const p = plan({
@@ -314,7 +371,7 @@ export async function syncFolder(
     }
     for (const path of notHere) delete files[path];
     // As before this sync: the next one then sees a change made here.
-    for (const path of left) {
+    for (const path of [...left, ...behind]) {
       const old = base[path];
       if (old) files[path] = { ...old, mtime: 0 };
       else delete files[path];
@@ -322,7 +379,7 @@ export async function syncFolder(
     l.base = { head, files };
     l.lastSync = Date.now();
     await idbSet(key(r), l);
-    return { plan: p, committed: changes.length > 0, left };
+    return { plan: p, committed: changes.length > 0, left, links: [...links] };
   }
   throw new Error("the repository kept changing during the sync; try again");
 }
