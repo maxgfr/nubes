@@ -434,6 +434,19 @@ describe("uploads", () => {
     expect(await versions("a.txt")).toEqual(["second", "first"]);
   });
 
+  test("a deleted file is not brought back in the place of a folder, nor under a file", async () => {
+    const before = fake.push("octo/files", { docs: "a file", "notes/a.txt": "A" });
+    fake.push("octo/files", { docs: null, "notes/a.txt": null });
+    fake.push("octo/files", { "docs/b.txt": "B", notes: "N" });
+    await state.refresh(true);
+    const asked = fake.log.length;
+    expect(await state.restoreDeleted("docs", before)).toBe(false);
+    expect(await state.restoreDeleted("notes/a.txt", before)).toBe(false);
+    // Refused here: GitHub would put the one in the place of the other.
+    expect(fake.log.slice(asked).filter((l) => l.startsWith("POST"))).toEqual([]);
+    expect(fake.files("octo/files")).toMatchObject({ "docs/b.txt": "B", notes: "N" });
+  });
+
   test("files that failed can be sent again", async () => {
     await state.refresh(true);
     intercept = (req) =>
@@ -496,13 +509,16 @@ describe("uploads", () => {
 
 describe("an encrypted folder shown as it was before another device changed it", () => {
   const PASS = "correct horse battery staple";
+  const link = { repo: "octo/enc", branch: "main", prefix: "" };
 
   /** `a.txt` sent from here, then another device sends `path`: the page still shows the folder before. */
   async function sentElsewhere(path: string, text: string) {
-    const link = { repo: "octo/enc", branch: "main", prefix: "" };
     fake.addRepo(link.repo);
     await state.createEncrypted(link, PASS);
     await state.upload([picked("a.txt", "A")], "");
+    await elsewhere(path, text);
+  }
+  async function elsewhere(path: string, text: string) {
     const { Pool } = await import("./github/pool");
     const { gitBlobSha } = await import("./engine");
     const gh = state.session.value?.gh as InstanceType<typeof GitHub>;
@@ -532,6 +548,23 @@ describe("an encrypted folder shown as it was before another device changed it",
     await state.upload([picked("docs", "D")], "");
     expect(rows().at(-1)).toEqual(["docs", "error"]);
     expect((await shown()).map(([path]) => path)).toEqual(["a.txt", "docs/x.txt"]);
+  });
+
+  test("a file is refused where a folder was made while it was being sent", async () => {
+    await sentElsewhere("b.txt", "B");
+    const docs = picked("docs", "D");
+    const read = docs.file.arrayBuffer.bind(docs.file);
+    let made = false;
+    docs.file.arrayBuffer = async () => {
+      if (!made) {
+        made = true;
+        await elsewhere("docs/x.txt", "X");
+      }
+      return read();
+    };
+    await state.upload([docs], "");
+    expect(rows().at(-1)).toEqual(["docs", "error"]);
+    expect((await shown()).map(([path]) => path)).toEqual(["a.txt", "b.txt", "docs/x.txt"]);
   });
 });
 

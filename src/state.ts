@@ -722,6 +722,15 @@ async function commit(
   return changed;
 }
 
+const foldersOf = (s: RemoteState) => new Set([...s.files.keys()].flatMap(parentsOf));
+
+/** Git would put the file in place of the whole folder, or the folder in place of the file. */
+function requirePlace(s: RemoteState, folders: ReadonlySet<string>, path: string): void {
+  const file = parentsOf(path).find((d) => s.files.has(d));
+  if (file) throw new Error(`“${file}” is a file here, not a folder`);
+  if (folders.has(path)) throw new Error(`“${path}”: a folder has this name`);
+}
+
 let uploadId = 0;
 
 function setUpload(id: number, patch: Partial<UploadItem>): void {
@@ -856,7 +865,7 @@ function uploadNow(
     }
     const ignore = new Ignore(await ignoreText(s));
     const ready: (TreeChange & { id: number })[] = [];
-    const folders = new Set([...s.files.keys()].flatMap(parentsOf));
+    const folders = foldersOf(s);
     /** GitHub asked to wait: the files left are not even tried. */
     let refused: unknown = null;
     let next = 0;
@@ -886,10 +895,7 @@ function uploadNow(
             settle(it.id, { status: "error", note: "over GitHub's 100 MB limit" });
             continue;
           }
-          // Git would put the file in place of the whole folder, or the folder in place of the file.
-          const file = parentsOf(it.path).find((d) => s.files.has(d));
-          if (file) throw new Error(`“${file}” is a file here, not a folder`);
-          if (folders.has(it.path)) throw new Error("a folder has this name");
+          requirePlace(s, folders, it.path);
           setUpload(it.id, { status: "hashing" });
           const sha = await blobShaOf(it.file);
           const existing = s.files.get(it.path);
@@ -922,10 +928,14 @@ function uploadNow(
     const added = ready.filter((c) => !s.files.has(c.path)).length;
     // A failure here fails every file of the commit (see the caller).
     await commit(
-      (now) =>
-        ready
+      (now) => {
+        // Again: another device can have made a folder of that name since.
+        const there = foldersOf(now);
+        for (const c of ready) requirePlace(now, there, c.path);
+        return ready
           .filter((c) => now.files.get(c.path)?.sha !== c.sha)
-          .map(({ path, sha, mode }) => ({ path, sha, ...(mode ? { mode } : {}) })),
+          .map(({ path, sha, mode }) => ({ path, sha, ...(mode ? { mode } : {}) }));
+      },
       message({ added, updated: ready.length - added }),
     );
     for (const c of ready)
@@ -1240,6 +1250,7 @@ export function restoreDeleted(path: string, before: string): Promise<boolean> {
     if (!sha) throw new Error(`${basename(path)} is not in that version`);
     await commit((s) => {
       if (s.files.has(path)) throw new Error(`${path} exists again`);
+      requirePlace(s, foldersOf(s), path);
       return [{ path, sha, mode: "100644" }];
     }, `nubes: restore ${path} (from ${deviceName()})`);
     toast(`Restored ${path}`);
