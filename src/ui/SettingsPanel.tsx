@@ -14,7 +14,7 @@ import {
   session,
   signOut,
 } from "../state";
-import { deviceName, setDeviceName } from "../store/settings";
+import { deviceName, type Link, linkLabel, setDeviceName } from "../store/settings";
 import { elsewhere, eraseHere, readableHere, type Unsent } from "../unsent";
 import { humanSize } from "./format";
 import { Modal } from "./Modal";
@@ -22,6 +22,14 @@ import { Modal } from "./Modal";
 /** GitHub's advice: a repository ideally under 1 GB, and under 5 GB. */
 export const SIZE_SOFT = 1024 ** 3;
 export const SIZE_HARD = 5 * 1024 ** 3;
+
+/** What links this very folder on another device: its files would else go to the top of the repository. */
+export function initCommand(l: Link | null): string {
+  const target = l ? linkLabel(l) : "owner/repo";
+  // A sub-folder can have any name: quoted for the shell when it needs it.
+  const word = /^[\w./:-]+$/.test(target) ? target : `'${target.replaceAll("'", "'\\''")}'`;
+  return `nubes init ${word}`;
+}
 
 /** The repository's size against GitHub's recommended limits; for a pool, each repository against its limit. */
 function Storage() {
@@ -277,8 +285,8 @@ export function Settings(props: { onClose: () => void }) {
           </li>
           <li>
             <b>Mac, Linux:</b> <code>brew install maxgfr/tap/nubes</code>, then{" "}
-            <code>nubes init {l?.pool?.name ?? l?.repo ?? "owner/repo"}</code> and{" "}
-            <code>nubes service install</code> in the folder: it stays in sync in the background.
+            <code>{initCommand(l)}</code> and <code>nubes service install</code> in the folder: it
+            stays in sync in the background.
           </li>
           <li>
             <b>Without a network:</b> files you add wait on this device and are sent when it comes
