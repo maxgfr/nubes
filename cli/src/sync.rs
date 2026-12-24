@@ -430,7 +430,11 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
         let mut left: Vec<String> = Vec::new();
         // Conflict copies sent but not written here: the next sync downloads them.
         let mut not_here: Vec<String> = Vec::new();
-        for a in &p.actions {
+        // Deletions first: a file can take the place of a folder, or of the same
+        // name in another case (one file on macOS).
+        let (gone, others): (Vec<_>, Vec<_>) =
+            (p.actions.iter()).partition(|a| matches!(a, Action::DeleteLocal { .. }));
+        for a in gone.into_iter().chain(others) {
             match a {
                 Action::Download { path, .. } if behind_link(&folder.root, path) => {
                     eprintln!("! {path} not written: a folder on its way is a link here, and nubes does not follow links");

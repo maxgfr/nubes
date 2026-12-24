@@ -740,6 +740,21 @@ describe.skipIf(!has)("nubes CLI", () => {
     },
   );
 
+  test("a folder replaced by a file elsewhere is replaced here by the same sync", async () => {
+    const a = folder();
+    write(a, "notes/one.txt", "1");
+    write(a, "keep.txt", "K");
+    await nubes(a, ["init", repo]);
+    await nubes(a, ["sync"]);
+    fake.push(repo, { "notes/one.txt": null, notes: "one file now" });
+    expect(await nubes(a, ["sync"])).not.toContain("changed during the sync");
+    expect(read(a, "notes")).toBe("one file now");
+    // The same name in another case: one and the same file on macOS.
+    fake.push(repo, { "keep.txt": null, "Keep.txt": "K" });
+    await nubes(a, ["sync"]);
+    expect(readdirSync(a)).toContain("Keep.txt");
+  });
+
   test("restore never drops changes that were never synced, unless told to", async () => {
     const a = folder();
     write(a, "x.txt", "1");
