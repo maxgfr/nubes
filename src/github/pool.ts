@@ -511,8 +511,9 @@ export class Pool {
       ? (state as PoolState)
       : (this.#last ?? (await this.state()));
     let index = (path && (s.owner?.[path] ?? this.#assigned.get(path))) || 0;
+    // For a file already there too: it also tells a repository made public since.
+    const used = this.spec ? await this.#usedBytes() : null;
     if (!index) {
-      const used = this.spec ? await this.#usedBytes() : null;
       const p = await this.#place(
         this.#placeInput(s, used, [{ path: path ?? sha, sha, size: data.length }], false),
       );

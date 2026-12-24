@@ -245,6 +245,18 @@ describe("pool", () => {
     expect(fake.blobs("octo/box-1").join("\n")).not.toContain("SECRET");
   });
 
+  test("a repository made public while the page is open takes no new version of a file either", async () => {
+    const { fake, pool } = setup();
+    const p = pool();
+    await write(p, { "a.txt": "A" });
+    fake.setPrivate("octo/box-1", false);
+    await expect(write(p, { "a.txt": "SECRET" })).rejects.toThrow("not a private repository");
+    expect(fake.blobs("octo/box-1").join("\n")).not.toContain("SECRET");
+    // Deleting a file sends nothing.
+    await write(p, { "a.txt": null });
+    expect(own(fake.files("octo/box-1"))).toEqual([]);
+  });
+
   test("a repository of that name that is not a nubes pool is refused", async () => {
     const fake = createFakeGitHub();
     fake.addRepo("octo/box-1");
