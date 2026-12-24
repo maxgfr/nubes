@@ -507,6 +507,121 @@ describe("uploads", () => {
   });
 });
 
+describe("a version waiting on the device while a newer one reaches the repository", () => {
+  const failCommits = (req: Request) =>
+    route(req).endsWith("/git/commits") && req.method === "POST" ? refusal(500, "Oops") : null;
+  /** Adds a file without a network, as the page does. */
+  async function offline(path: string, text: string) {
+    state.online.value = false;
+    await state.upload([picked(path, text)], "");
+    state.online.value = true;
+  }
+  /** The queue is sent by itself once the repository answers: waits for that. */
+  async function flushed() {
+    for (let i = 0; i < 200 && (await queued()).length > 0; i++) {
+      await state.flushPending();
+      await Bun.sleep(5);
+    }
+  }
+  /** The files but keep.txt, conflict copies under the name `copy`. */
+  const files = () => {
+    const { "keep.txt": _keep, ".nubes/meta.json": _meta, ...rest } = fake.files("octo/files");
+    return Object.fromEntries(
+      Object.entries(rest).map(([p, text]) => [p.includes(".conflict-") ? "copy" : p, text]),
+    );
+  };
+
+  test("is kept as a copy beside it, never put over it", async () => {
+    await state.refresh(true);
+    await offline("a.txt", "old");
+    intercept = failCommits;
+    await state.flushPending();
+    intercept = () => null;
+    expect(await queued()).toEqual(["a.txt"]);
+
+    await state.upload([picked("a.txt", "new")], "");
+    await flushed();
+    expect(files()).toEqual({ "a.txt": "new", copy: "old" });
+    expect(await queued()).toEqual([]);
+    expect(state.uploads.value.at(-1)?.note).toMatch(/kept as a\.conflict-.*\.txt/);
+  });
+
+  test("also when another device sent the newer one, even at the last moment", async () => {
+    fake.push("octo/files", { "a.txt": "one", "b.txt": "one" });
+    await state.refresh(true);
+    await offline("a.txt", "from here");
+    await offline("b.txt", "from here too");
+    fake.push("octo/files", { "a.txt": "from the phone" });
+    let late = true;
+    intercept = (req) => {
+      if (late && req.method === "POST" && route(req).endsWith("/git/trees")) {
+        late = false;
+        fake.push("octo/files", { "b.txt": "from the phone too" });
+      }
+      return null;
+    };
+    await state.flushPending();
+    const all = fake.files("octo/files");
+    expect(all["a.txt"]).toBe("from the phone");
+    expect(all["b.txt"]).toBe("from the phone too");
+    const copies = Object.keys(all).filter((p) => p.includes(".conflict-"));
+    expect(copies.map((p) => all[p]).sort()).toEqual(["from here", "from here too"]);
+    expect(await queued()).toEqual([]);
+  });
+
+  test("in an encrypted folder too", async () => {
+    const link = { repo: "octo/enc", branch: "main", prefix: "" };
+    fake.addRepo(link.repo);
+    await state.createEncrypted(link, "correct horse battery staple");
+    await offline("a.txt", "old");
+    intercept = failCommits;
+    await state.flushPending();
+    intercept = () => null;
+    await state.upload([picked("a.txt", "new")], "");
+    while ((await pendingFiles(link)).length > 0) await Bun.sleep(5);
+    await state.refresh(true);
+    const shown = [...(state.remoteState.value?.files ?? [])].sort();
+    expect(shown).toHaveLength(2);
+    const texts = shown.map(async ([, f]) => (await state.fetchBlob(f.sha)).text());
+    expect(await Promise.all(texts)).toEqual(["old", "new"]);
+    expect(shown[1]?.[0]).toBe("a.txt");
+  });
+
+  test("a failed upload sent again on request does not replace it either", async () => {
+    await state.refresh(true);
+    intercept = failCommits;
+    await state.upload([picked("a.txt", "old")], "");
+    intercept = () => null;
+    await state.upload([picked("a.txt", "new")], "");
+    await state.retryUploads();
+    expect(files()).toEqual({ "a.txt": "new", copy: "old" });
+  });
+
+  test("what was added last is still the current version, with no copy", async () => {
+    fake.push("octo/files", { "a.txt": "one" });
+    await state.refresh(true);
+    // Over a version this device knew, twice; the second is refused at first.
+    await offline("a.txt", "two");
+    await offline("a.txt", "three");
+    let commits = 0;
+    intercept = (req) => (failCommits(req) && ++commits > 1 ? refusal(500, "Oops") : null);
+    await state.flushPending();
+    expect(files()).toEqual({ "a.txt": "two" });
+    intercept = () => null;
+    await state.flushPending();
+    expect(files()).toEqual({ "a.txt": "three" });
+  });
+
+  test("nor is one added after both of them", async () => {
+    await state.refresh(true);
+    await offline("a.txt", "old");
+    await state.upload([picked("a.txt", "new")], "");
+    await offline("a.txt", "newest");
+    await flushed();
+    expect(files()).toEqual({ "a.txt": "newest", copy: "old" });
+  });
+});
+
 describe("an encrypted folder shown as it was before another device changed it", () => {
   const PASS = "correct horse battery staple";
   const link = { repo: "octo/enc", branch: "main", prefix: "" };

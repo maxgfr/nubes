@@ -6,6 +6,7 @@
  * - folders kept offline: their files in Cache Storage (`nubes-pins:<link>`),
  *   by blob id, so a preview or a download needs no network.
  */
+import { gitBlobSha } from "../engine";
 import type { RemoteState } from "../github/repo";
 import { idbDel, idbGet, idbKeys, idbSet, idbUpdate } from "./idb";
 import type { Link } from "./settings";
@@ -45,6 +46,8 @@ export interface PendingFile {
   /** Path in the nubes folder. */
   path: string;
   file: Blob;
+  /** The version it replaces (blob id), as this device knew it; "" for none, or not known. */
+  base: string;
 }
 
 /**
@@ -56,6 +59,7 @@ interface StoredPending {
   path: string;
   data: ArrayBuffer;
   type: string;
+  base?: string | undefined;
 }
 
 export const pendingKey = (l: Link) => `pending:${linkKey(l)}`;
@@ -69,6 +73,7 @@ export async function pendingFiles(l: Link): Promise<PendingFile[]> {
     id: p.id,
     path: p.path,
     file: new Blob([p.data], { type: p.type }),
+    base: p.base ?? "",
   }));
 }
 
@@ -84,7 +89,10 @@ const sameBytes = (a: ArrayBuffer, b: ArrayBuffer): boolean => {
  * versions of it, as they would online. Throws, keeping the queue as it was,
  * when the device cannot read or write it.
  */
-export async function addPending(l: Link, files: { path: string; file: Blob }[]): Promise<number> {
+export async function addPending(
+  l: Link,
+  files: { path: string; file: Blob; base?: string | undefined }[],
+): Promise<number> {
   const added: StoredPending[] = [];
   for (const f of files) {
     added.push({
@@ -92,6 +100,7 @@ export async function addPending(l: Link, files: { path: string; file: Blob }[])
       path: f.path,
       data: await f.file.arrayBuffer(),
       type: f.file.type,
+      base: f.base,
     });
   }
   // Read and written in one transaction: a failed read writes nothing, and
@@ -121,15 +130,32 @@ export function inRounds<T extends { path: string }>(queue: readonly T[]): T[][]
   return rounds;
 }
 
+/** `sent` is in the repository now: the files that were to replace the same version replace it. */
+export function follow(
+  sent: { path: string; base?: string | undefined },
+  sha: string,
+  others: { path: string; base?: string | undefined }[],
+): void {
+  const { path, base } = sent;
+  for (const o of others) if (o.path === path && o.base === base) o.base = sha;
+}
+
 /**
  * Removes files the repository now has (or refused for good); returns what
- * is left. Throws, removing nothing, when the device cannot read the queue.
+ * is left, each with the version it replaces. Throws, removing nothing, when
+ * the device cannot read the queue.
  */
-export async function dropPending(l: Link, ids: ReadonlySet<string>): Promise<number> {
-  const left = await idbUpdate<StoredPending[]>(pendingKey(l), (now) =>
-    (now ?? []).filter((p) => !ids.has(p.id)),
-  );
-  return left.length;
+export async function dropPending(
+  l: Link,
+  ids: ReadonlySet<string>,
+): Promise<{ id: string; base?: string | undefined }[]> {
+  return idbUpdate<StoredPending[]>(pendingKey(l), (now) => {
+    const left = (now ?? []).filter((p) => !ids.has(p.id));
+    for (const p of now ?? [])
+      if (ids.has(p.id) && left.some((q) => q.path === p.path))
+        follow(p, gitBlobSha(new Uint8Array(p.data)), left);
+    return left;
+  });
 }
 
 // --- Text typed in the editor, not saved yet -----------------------------

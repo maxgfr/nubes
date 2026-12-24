@@ -15,8 +15,6 @@ import {
   loadEngine,
   MAX_BLOB,
   MAX_ENCRYPTED_BLOB,
-  plan,
-  type Snapshot,
 } from "./engine";
 import { GitHub, GitHubError, type TreeChange } from "./github/client";
 import { DEFAULT_MAX_SIZE, Pool } from "./github/pool";
@@ -28,6 +26,7 @@ import {
   type Draft,
   type DraftEdit,
   dropPending,
+  follow,
   forgetOffline,
   inRounds,
   isPinned,
@@ -53,7 +52,6 @@ import {
   saveLink,
   saveToken,
 } from "./store/settings";
-import { stamp } from "./sync/link";
 import { basename, joinPath } from "./ui/format";
 import { filesUnder, parentsOf } from "./ui/listing";
 
@@ -648,7 +646,7 @@ async function ignoreOf(s: RemoteState | null): Promise<Ignore> {
   }
 }
 
-const leftOut = (path: string) =>
+export const leftOut = (path: string) =>
   `nubes leaves files named “${basename(path)}” out of every sync (it is a system file's name, or in .nubesignore): choose another name`;
 
 /** Why no file should be created at `path`, or moved there from `from`: a file left out disappears from the devices. */
@@ -746,7 +744,7 @@ export function clearFinishedUploads(): void {
 }
 
 /** Files whose upload failed, by row: still in this page, sent again on request. */
-const failedFiles = new Map<number, { path: string; file: Blob }>();
+const failedFiles = new Map<number, Picked>();
 
 /** Sends again the files that failed, where they were going. */
 export function retryUploads(): Promise<void> {
@@ -762,14 +760,19 @@ export interface PickedFile {
   file: File;
 }
 
-type Picked = UploadItem & { file: Blob };
+/** `base`: set for a file that waited, the version it was to replace ("" for none). */
+type Picked = UploadItem & { file: Blob; base?: string | undefined };
+
+/** The version this file replaces, as far as this device knew when it could not be sent. */
+const baseOf = (l: Link | null, it: Picked): string =>
+  it.base ?? ((link.value === l && remoteState.value?.files.get(it.path)?.sha) || "");
 
 /** Keeps files for later (IndexedDB) and shows them as waiting. */
 async function queueOffline(l: Link | null, items: Picked[]): Promise<void> {
   if (!l || items.length === 0) return;
   const n = await addPending(
     l,
-    items.map((i) => ({ path: i.path, file: i.file })),
+    items.map((i) => ({ path: i.path, file: i.file, base: baseOf(l, i) })),
   );
   if (link.value === l) pendingCount.value = n;
   showWaiting(items);
@@ -799,10 +802,12 @@ export function upload(picked: PickedFile[], dir = cwd.value, to = link.value): 
  * repository has it (committed, or already there), or refuses it for good
  * (invalid name, too large, ignored). Any other outcome, a failure included,
  * is false. `fromQueue`: the files are already kept on this device (added
- * offline), so a network loss leaves them where they are.
+ * offline), so a network loss leaves them where they are. A file with a `base`
+ * waited: if the repository has another version than that one, it is kept as a
+ * conflict copy beside it.
  */
 function uploadNow(
-  picked: { path: string; file: Blob }[],
+  picked: { path: string; file: Blob; base?: string | undefined }[],
   dir: string,
   fromQueue: boolean,
 ): Promise<boolean[]> {
@@ -812,8 +817,10 @@ function uploadNow(
     size: p.file.size,
     status: "queued",
     file: p.file,
+    base: p.base,
   }));
-  uploads.value = [...uploads.value, ...items.map(({ file: _f, ...u }) => u)];
+  uploads.value = [...uploads.value, ...items.map(({ file: _f, base: _b, ...u }) => u)];
+  const all = items;
   /** Files with an outcome shown (success or failure). */
   const final = new Set<number>();
   /** Files with nothing left to do (see above). */
@@ -830,7 +837,7 @@ function uploadNow(
       setUpload(it.id, { status: "error", note: `${note} (kept on this device)` });
       return;
     }
-    if (link.value === l) failedFiles.set(it.id, { path: it.path, file: it.file });
+    if (link.value === l) failedFiles.set(it.id, { ...it, base: baseOf(l, it) });
     setUpload(it.id, { status: "error", note, retry: true });
   };
   return serial(label, async () => {
@@ -867,7 +874,7 @@ function uploadNow(
       s = await r.state();
     }
     const ignore = new Ignore(await ignoreText(s));
-    const ready: (TreeChange & { id: number })[] = [];
+    const ready: { it: Picked; sha: string; mode: string; to: string }[] = [];
     const folders = foldersOf(s);
     /** GitHub asked to wait: the files left are not even tried. */
     let refused: unknown = null;
@@ -903,6 +910,7 @@ function uploadNow(
           const sha = await blobShaOf(it.file);
           const existing = s.files.get(it.path);
           if (existing?.sha === sha) {
+            follow(it, sha, all);
             settle(it.id, { status: "unchanged" });
             continue;
           }
@@ -910,7 +918,7 @@ function uploadNow(
             setUpload(it.id, { status: "uploading" });
             await r.put(new Uint8Array(await it.file.arrayBuffer()), sha, s, it.path);
           }
-          ready.push({ id: it.id, path: it.path, sha, mode: existing?.mode ?? "100644" });
+          ready.push({ it, sha, mode: existing?.mode ?? "100644", to: it.path });
           setUpload(it.id, { status: "ready" });
         } catch (err) {
           // The network went away: the whole batch waits for it.
@@ -927,27 +935,41 @@ function uploadNow(
       ignore.free();
     }
     if (ready.length === 0) return;
-    for (const c of ready) setUpload(c.id, { status: "committing" });
-    const added = ready.filter((c) => !s.files.has(c.path)).length;
+    for (const c of ready) setUpload(c.it.id, { status: "committing" });
+    const added = ready.filter((c) => !s.files.has(c.it.path)).length;
     // A failure here fails every file of the commit (see the caller).
     await commit(
-      (now) => {
+      async (now) => {
         // Again: another device can have made a folder of that name since.
         const there = foldersOf(now);
-        for (const c of ready) requirePlace(now, there, c.path);
+        for (const c of ready) {
+          const { path, base, file, size } = c.it;
+          requirePlace(now, there, path);
+          c.to = path;
+          if (base === undefined || (now.files.get(path)?.sha ?? base) === base) continue;
+          const { placeOf } = await import("./place");
+          c.to = placeOf(now, path, base, c.sha, size) ?? path;
+          await r.put(new Uint8Array(await file.arrayBuffer()), c.sha, now, c.to);
+        }
         return ready
-          .filter((c) => now.files.get(c.path)?.sha !== c.sha)
-          .map(({ path, sha, mode }) => ({ path, sha, ...(mode ? { mode } : {}) }));
+          .filter((c) => now.files.get(c.to)?.sha !== c.sha)
+          .map(({ to, sha, mode }) => ({ path: to, sha, mode }));
       },
       message({ added, updated: ready.length - added }),
     );
-    for (const c of ready)
-      settle(c.id, {
-        status: "done",
-        ...(s.files.has(c.path) ? { note: "new version, the old one is in its history" } : {}),
-      });
     const dirs = new Set(draftDirs.value);
-    for (const c of ready) for (const d of dirs) if (c.path.startsWith(`${d}/`)) dirs.delete(d);
+    for (const { it, sha, to } of ready) {
+      follow(it, sha, all);
+      settle(it.id, {
+        status: "done",
+        ...(to !== it.path
+          ? { note: `kept as ${basename(to)}, a newer version is there` }
+          : s.files.has(to)
+            ? { note: "new version, the old one is in its history" }
+            : {}),
+      });
+      for (const d of dirs) if (to.startsWith(`${d}/`)) dirs.delete(d);
+    }
     draftDirs.value = dirs;
   }
 }
@@ -985,7 +1007,8 @@ export async function flushPending(): Promise<void> {
       if (sent.size === 0) continue;
       try {
         const left = await dropPending(l, sent);
-        if (link.value === l) pendingCount.value = left;
+        if (link.value === l) pendingCount.value = left.length;
+        for (const p of list) p.base = left.find((q) => q.id === p.id)?.base ?? "";
       } catch {
         // Still queued: sent again next time. The next versions wait too, or it would replace them.
         for (const p of files) stuck.add(p.path);
@@ -1192,7 +1215,7 @@ export function moveInto(paths: string[], dir: string): Promise<void> {
 /**
  * Saves edited text over `path`, which held `baseSha` when the edit began.
  * If it changed elsewhere meanwhile, the edit is saved as a conflict copy
- * beside it (the engine's rule, as for a sync). Returns where it went.
+ * beside it. Returns where it went.
  */
 export function saveText(
   path: string,
@@ -1205,33 +1228,15 @@ export function saveText(
     if (!r) throw new Error("not connected");
     const data = new TextEncoder().encode(text);
     const sha = gitBlobSha(data);
+    const { placeOf } = await import("./place");
     let target = path;
     await commit(
       async (s) => {
-        const now: Snapshot = {};
-        for (const [p, f] of s.files) now[p] = { sha: f.sha, size: f.size };
-        const base: Snapshot = { ...now };
-        if (baseSha) base[path] = { sha: baseSha, size: 0 };
-        else delete base[path];
-        const p = plan({
-          base,
-          local: { ...now, [path]: { sha, size: data.length } },
-          remote: now,
-          device: deviceName(),
-          stamp: stamp(),
-          maxSize: s.encrypted ? MAX_ENCRYPTED_BLOB : MAX_BLOB,
-        });
-        const a = p.actions.find((x) => x.path === path);
-        if (!a) {
-          // Nothing to do: the repository has this very text, or the engine leaves this name out.
-          if (now[path]?.sha === sha) return [];
-          throw new Error(`Not saved: ${leftOut(path)}. Your text is still here`);
-        }
-        if (a.op === "conflict") target = a.renamedTo;
-        else if (a.op === "upload") target = path;
-        else throw new Error(`${basename(path)} cannot be saved here`);
-        await r.put(data, sha, s, target);
-        return [{ path: target, sha, mode: s.files.get(path)?.mode ?? "100644" }];
+        const to = placeOf(s, path, baseSha, sha, data.length);
+        target = to ?? path;
+        if (!to) return [];
+        await r.put(data, sha, s, to);
+        return [{ path: to, sha, mode: s.files.get(path)?.mode ?? "100644" }];
       },
       message({ [baseSha ? "updated" : "added"]: 1 }),
     );
