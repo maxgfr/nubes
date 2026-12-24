@@ -364,6 +364,15 @@ impl GitHub {
             .ok_or_else(|| anyhow!("commit {commit} has no tree"))
     }
 
+    /// Whether the repository has this commit, on a branch or not.
+    pub fn has_commit(&self, full: &str, commit: &str) -> Result<bool> {
+        match self.commit_tree(full, commit) {
+            Ok(_) => Ok(true),
+            Err(e) if status_of(&e) == Some(404) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn tree(&self, full: &str, tree: &str) -> Result<Vec<TreeEntry>> {
         let v = self.json(
             "GET",

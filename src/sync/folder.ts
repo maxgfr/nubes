@@ -102,12 +102,27 @@ async function scan(root: DirHandle, base: Base, ignore: Ignore): Promise<Map<st
  * Files that cannot be read look like files that were deleted: refused, or
  * the sync would delete them here too.
  */
-function requireReadable(r: Pool, base: Base, rs: PoolState): void {
+async function requireReadable(r: Pool, base: Base, rs: PoolState): Promise<void> {
   const lost = r.lost(base.head, rs.head);
   if (lost.length > 0)
     throw new Error(
       `${lost.join(", ")} had files of this folder and is now empty, or cannot be found: nothing was changed on this computer. If that is on purpose, unlink the folder, then link it again.`,
     );
+  // Made again under the same name (or another one renamed to it), it knows nothing of the last
+  // sync: the files it lacks were not deleted there.
+  const now = (rs.head ?? "").split(" ");
+  for (const [i, synced] of (base.head ?? "").split(" ").entries()) {
+    const full = r.members[i]?.target.full;
+    if (!full || !synced || synced === "-" || synced === now[i]) continue;
+    try {
+      await r.gh.commitTree(full, synced);
+    } catch (err) {
+      if (!(err instanceof GitHubError) || err.status !== 404) throw err;
+      throw new Error(
+        `${full} is not the repository of the last sync any more, another one took its name (or its history was erased): nothing was changed on this computer. If that is on purpose, unlink the folder, then link it again.`,
+      );
+    }
+  }
   const altered = (rs.foreign ?? [])
     .filter((p) => p.endsWith(SEALED_SUFFIX))
     .map((p) => p.slice(0, -SEALED_SUFFIX.length))
@@ -164,7 +179,7 @@ export async function syncFolder(
   for (let attempt = 0; attempt < 5; attempt++) {
     progress("Reading the repository");
     let rs: PoolState = await r.state();
-    requireReadable(r, l.base, rs);
+    await requireReadable(r, l.base, rs);
     if (!rs.head || !rs.hasMeta) {
       await r.ensureMeta(rs);
       rs = await r.state();

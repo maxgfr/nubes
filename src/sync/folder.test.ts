@@ -98,6 +98,16 @@ describe("files that cannot be read any more", () => {
       expect([...files.keys()]).toEqual(["one.txt", "two.txt"]);
       expect(fake.commitCount(repo)).toBe(0);
     });
+
+    test(`nor when ${repo} was made again by another device`, async () => {
+      const { fake, files, again } = await two();
+      const meta = fake.files(repo)[".nubes/meta.json"] as string;
+      fake.addRepo(repo);
+      fake.push(repo, { ".nubes/meta.json": meta });
+      await expect(again()).rejects.toThrow(`${repo} is not the repository of the last sync`);
+      expect([...files.keys()]).toEqual(["one.txt", "two.txt"]);
+      expect(fake.commitCount(repo)).toBe(1);
+    });
   }
 
   test("nor when the manifest that describes them was deleted", async () => {

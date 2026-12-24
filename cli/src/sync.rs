@@ -204,6 +204,16 @@ fn require_readable(state: &State, pool: &Pool<'_>, ps: &PoolState) -> Result<()
     if let Some(repo) = empty.or(missing) {
         bail!("{repo} had files of this folder and is now empty, or cannot be found: nothing was changed. If that is on purpose, delete .nubes/state.json: the next sync then sends this folder's files again");
     }
+    // Made again under the same name (or another one renamed to it), it knows
+    // nothing of the last sync: the files it lacks were not deleted there.
+    for (m, s) in pool.members.iter().zip(&ps.members) {
+        let Some(synced) = state.head_of(&m.full) else {
+            continue;
+        };
+        if s.head.as_deref() != Some(synced) && !pool.gh.has_commit(&m.full, synced)? {
+            bail!("{} is not the repository of the last sync any more, another one took its name (or its history was erased): nothing was changed. If that is on purpose, delete .nubes/state.json: the next sync then keeps the files of both", m.full);
+        }
+    }
     let altered = ps
         .members
         .iter()

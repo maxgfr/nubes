@@ -595,6 +595,29 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(fake.files(repo)["x.txt"]).toBe("1");
   });
 
+  test("a repository made again in the place of the synced one never empties the folder", async () => {
+    const a = folder();
+    write(a, "x.txt", "1");
+    await nubes(a, ["init", repo]);
+    await nubes(a, ["sync"]);
+    // Deleted (or renamed) on GitHub, and another device started a new one of the same name.
+    fake.removeRepo(repo);
+    fake.addRepo(repo);
+    fake.push(repo, { ".nubes/meta.json": "{}", "x.txt": "another file", "README.md": "new" });
+    write(a, "y.txt", "2");
+    for (const cmd of ["pull", "sync", "push", "status"])
+      await expect(nubes(a, [cmd])).rejects.toThrow(/nothing was changed/);
+    expect(read(a, "x.txt")).toBe("1");
+    expect(existsSync(join(a, "README.md"))).toBe(false);
+    expect(fake.commitCount(repo)).toBe(1);
+    // What the message says to do when it is on purpose: both versions are kept.
+    rmSync(join(a, ".nubes/state.json"));
+    await nubes(a, ["sync"]);
+    expect(Object.values(fake.files(repo)).sort()).toEqual(
+      ["1", "2", "another file", "new", "{}"].sort(),
+    );
+  });
+
   test("a deleted manifest does not make the files of an encrypted folder look deleted", async () => {
     const pass = { NUBES_PASSPHRASE: "correct horse battery staple" };
     const a = folder();
