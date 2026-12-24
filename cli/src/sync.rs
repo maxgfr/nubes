@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use nubes_core::{
-    plan, Action, Direction, Entry, Matcher, Plan, PlanInput, PoolChange, SkipReason, Snapshot,
+    plan, Action, Direction, Entry, Matcher, Placement, Plan, PlanInput, PoolChange, SkipReason,
+    Snapshot,
 };
 
 use crate::config::{FileState, Folder, State};
@@ -350,7 +351,12 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
                 _ => {}
             }
         }
-        let placement = pool.place(&ps, &wanted)?;
+        // A path in two repositories is cleaned up by the next sync: `pull` writes nothing there.
+        let placement = if opts.direction == Direction::Pull {
+            Placement::default()
+        } else {
+            pool.place(&ps, &wanted)?
+        };
         if placement.create > 0 {
             pool.create(placement.create)?;
             continue; // plan again with the new repositories

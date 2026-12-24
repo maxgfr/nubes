@@ -1287,6 +1287,38 @@ describe.skipIf(!has)("nubes CLI with a pool of repositories", () => {
     expect(read(a, "two.txt")).toBe("2");
   });
 
+  test("pull writes nothing to the repositories, even with the same path in two of them", async () => {
+    const a = folder();
+    write(a, "one.txt", "1");
+    await nubes(a, ["init", name]);
+    await nubes(a, ["sync"]);
+    fake.setSize(member(1), 6 * 1024 ** 3);
+    write(a, "two.txt", "2");
+    await nubes(a, ["sync"]);
+    // Two devices added the same new files at once, to two repositories.
+    fake.push(member(1), { "same.txt": "same", "both.txt": "from the phone" });
+    fake.push(member(2), { "same.txt": "same", "both.txt": "from the desk" });
+    const commits = () => [fake.commitCount(member(1)), fake.commitCount(member(2))];
+    const before = commits();
+    fake.tokens.add("reader");
+    fake.readOnly.add("reader");
+    await nubes(a, ["pull"], "laptop", "reader");
+    expect(commits()).toEqual(before);
+    expect(read(a, "same.txt")).toBe("same");
+    expect(read(a, "both.txt")).toBe("from the phone");
+
+    // The next sync cleans up, and loses neither version.
+    await nubes(a, ["sync"]);
+    const texts = () => [
+      ...Object.values(fake.files(member(1))),
+      ...Object.values(fake.files(member(2))),
+    ];
+    for (const text of ["from the phone", "from the desk"]) {
+      expect(texts().filter((t) => t === text)).toHaveLength(1);
+      expect(readdirSync(a).filter((f) => f !== ".nubes" && read(a, f) === text)).toHaveLength(1);
+    }
+  });
+
   test("a public repository of the pool's name is refused before anything is sent, empty or not", async () => {
     const a = folder();
     write(a, "a.txt", "SECRET");
