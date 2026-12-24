@@ -768,10 +768,11 @@ function showWaiting(items: Picked[]): void {
 }
 
 /**
- * Uploads files into `dir` as a single commit. Unchanged files and blobs
- * the repository already has are not sent again. Without a network, the
- * files are kept on this device and sent when it comes back. `to`: the folder
- * they were chosen for; they never go to another one opened meanwhile.
+ * Uploads files into `dir` as a single commit (one more for a second file of
+ * the same name). Unchanged files and blobs the repository already has are not
+ * sent again. Without a network, the files are kept on this device and sent
+ * when it comes back. `to`: the folder they were chosen for; they never go to
+ * another one opened meanwhile.
  */
 export function upload(picked: PickedFile[], dir = cwd.value, to = link.value): Promise<void> {
   if (link.value !== to) {
@@ -824,7 +825,8 @@ function uploadNow(
     try {
       if (!online.value) return await wait(items);
       try {
-        await send();
+        // Two files of the same name are two versions of it: one commit would only keep one.
+        for (const round of inRounds(items)) await send(round);
       } catch (err) {
         if (!(err instanceof TypeError)) throw err;
         online.value = false;
@@ -837,7 +839,7 @@ function uploadNow(
     }
   }).then(() => items.map((it) => finished.has(it.id)));
 
-  async function send(): Promise<void> {
+  async function send(items: Picked[]): Promise<void> {
     await loadEngine();
     const r = remote.value;
     if (!r) throw new Error("not connected");

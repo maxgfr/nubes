@@ -405,6 +405,35 @@ describe("uploads", () => {
     expect(rows()).toContainEqual(["keep.txt/b.txt", "error"]);
   });
 
+  /** Every version of `path` in the history, latest first. */
+  async function versions(path: string): Promise<string[]> {
+    const gh = state.session.value?.gh as InstanceType<typeof GitHub>;
+    const out: string[] = [];
+    for (const c of await gh.history("octo/files", "main", path)) {
+      const sha = await gh.fileAt("octo/files", path, c.sha);
+      if (sha) out.push(new TextDecoder().decode(await gh.blob("octo/files", sha)));
+    }
+    return out;
+  }
+
+  test("two files of the same name sent at once become two versions: neither is lost", async () => {
+    await state.refresh(true);
+    await state.upload([picked("IMG_0001.jpg", "Paris"), picked("IMG_0001.jpg", "Rome")], "");
+    expect(rows().map(([, status]) => status)).toEqual(["done", "done"]);
+    expect(await versions("IMG_0001.jpg")).toEqual(["Rome", "Paris"]);
+  });
+
+  test("two versions that failed are sent again in their order", async () => {
+    await state.refresh(true);
+    intercept = (req) =>
+      route(req).endsWith("/git/commits") && req.method === "POST" ? refusal(500, "Oops") : null;
+    await state.upload([picked("a.txt", "first")], "");
+    await state.upload([picked("a.txt", "second")], "");
+    intercept = () => null;
+    await state.retryUploads();
+    expect(await versions("a.txt")).toEqual(["second", "first"]);
+  });
+
   test("files that failed can be sent again", async () => {
     await state.refresh(true);
     intercept = (req) =>
