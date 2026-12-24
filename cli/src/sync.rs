@@ -573,12 +573,11 @@ const RESCAN: Duration = Duration::from_secs(300);
 
 /// The files here if they differ from the last synced base, else `None` (a
 /// cheap scan: the hash cache skips unchanged files).
-fn local_changed(
-    folder: &Folder,
-    matcher: &Matcher,
-) -> Result<Option<BTreeMap<String, LocalFile>>> {
+fn local_changed(folder: &Folder) -> Result<Option<BTreeMap<String, LocalFile>>> {
     let state = folder.load_state()?;
-    let local = scan(&folder.root, &state.files, matcher)?;
+    // Read each time, as `run` does: it can change while the folder is watched.
+    let matcher = Matcher::new(&folder.ignore_lines()?).map_err(anyhow::Error::msg)?;
+    let local = scan(&folder.root, &state.files, &matcher)?;
     let local_snap = local_snapshot(&local.files);
     let base = base_snapshot(&state);
     let changed = local_snap.len() != base.len()
@@ -623,8 +622,6 @@ pub fn watch(folder: &Folder, pool: &mut Pool<'_>, interval: Duration) -> Result
     use notify::{RecursiveMode, Watcher};
     use std::sync::mpsc::{channel, RecvTimeoutError};
 
-    let ignore = folder.ignore_lines()?;
-    let matcher = Matcher::new(&ignore).map_err(anyhow::Error::msg)?;
     let (tx, rx) = channel::<()>();
     let own = folder.root.join(crate::config::DIR);
     let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -696,7 +693,7 @@ pub fn watch(folder: &Folder, pool: &mut Pool<'_>, interval: Duration) -> Result
             next_scan = now + rescan;
         }
         if check_local {
-            match local_changed(folder, &matcher) {
+            match local_changed(folder) {
                 Ok(changed) => {
                     pending |= changed.is_some() && changed != tried;
                     tried = changed;

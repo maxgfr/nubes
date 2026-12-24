@@ -860,6 +860,36 @@ describe.skipIf(!has)("nubes CLI", () => {
     }
   });
 
+  test("watch follows .nubesignore: a file no longer left out is synced again when it changes", async () => {
+    const a = folder();
+    write(a, ".nubesignore", "*.log\n");
+    write(a, "a.log", "1");
+    await nubes(a, ["init", repo]);
+    const p = Bun.spawn([BIN, "watch", "--interval", "60"], {
+      stdout: "ignore",
+      stderr: "ignore",
+      cwd: a,
+      env: env(a),
+    });
+    const sent = async (path: string, text: string) => {
+      const end = Date.now() + 10_000;
+      while (fake.files(repo)[path] !== text) {
+        if (Date.now() > end) throw new Error(`${path} was never sent`);
+        await Bun.sleep(100);
+      }
+    };
+    try {
+      await sent(".nubesignore", "*.log\n");
+      write(a, ".nubesignore", "*.tmp\n");
+      await sent("a.log", "1");
+      write(a, "a.log", "2, edited");
+      await sent("a.log", "2, edited");
+    } finally {
+      p.kill();
+      await p.exited;
+    }
+  });
+
   describe("watch does not ask GitHub again and again", () => {
     /** Runs watch for `ms`: how many times it tried to sync, then `after`, if it still runs. */
     async function watched(a: string, interval: number, ms: number, after = async () => {}) {
