@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,6 +13,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   utimesSync,
@@ -709,6 +711,32 @@ describe.skipIf(!has)("nubes CLI", () => {
       expect(await nubes(a, ["sync"])).toContain("24\\12 notes.txt: skipped");
       expect(fake.files(repo)["keep.txt"]).toBe("K");
       expect(read(a, "24\\12 notes.txt")).toBe("N");
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "a file only its owner can read stays so when a sync or a restore replaces it",
+    async () => {
+      const a = folder();
+      const mode = (p: string) => (statSync(join(a, p)).mode & 0o777).toString(8);
+      write(a, "secret.txt", "1");
+      chmodSync(join(a, "secret.txt"), 0o600);
+      await nubes(a, ["init", repo]);
+      const first = /commit (\w+)/.exec(await nubes(a, ["sync"]))?.[1] as string;
+
+      fake.push(repo, { "secret.txt": "2, from the phone" });
+      await nubes(a, ["sync"]);
+      expect([read(a, "secret.txt"), mode("secret.txt")]).toEqual(["2, from the phone", "600"]);
+
+      await nubes(a, ["restore", "secret.txt", "--at", first]);
+      expect([read(a, "secret.txt"), mode("secret.txt")]).toEqual(["1", "600"]);
+
+      // Changed on both sides: the copy and the version that takes its place.
+      fake.push(repo, { "secret.txt": "3, from the phone" });
+      await nubes(a, ["sync"]);
+      const copy = readdirSync(a).find((f) => f.includes(".conflict-")) as string;
+      expect([read(a, copy), mode(copy)]).toEqual(["1", "600"]);
+      expect([read(a, "secret.txt"), mode("secret.txt")]).toEqual(["3, from the phone", "600"]);
     },
   );
 

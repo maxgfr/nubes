@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -158,7 +159,8 @@ struct Writer<'a> {
 
 impl Writer<'_> {
     /// Writes through `.nubes/tmp` and a rename: a reader never sees half a file.
-    fn write(&mut self, path: &str, data: &[u8], executable: bool) -> Result<()> {
+    /// Who may read it stays as for `like`, the file it replaces, if there is one.
+    fn write(&mut self, path: &str, data: &[u8], executable: bool, like: &str) -> Result<()> {
         let dest = self.folder.root.join(path);
         if let Some(dir) = dest.parent() {
             fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -167,15 +169,21 @@ impl Writer<'_> {
         fs::create_dir_all(&tmp_dir)?;
         self.n += 1;
         let tmp = tmp_dir.join(format!("{}-{}", std::process::id(), self.n));
-        fs::write(&tmp, data).with_context(|| format!("writing {}", tmp.display()))?;
+        let writing = || format!("writing {}", tmp.display());
+        let mut file = fs::File::create(&tmp).with_context(writing)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = if executable { 0o755 } else { 0o644 };
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+            let mode = fs::metadata(self.folder.root.join(like))
+                .map_or(0o644, |m| m.permissions().mode() & 0o666);
+            // Who may read an executable may run it.
+            let exec = if executable { (mode & 0o444) >> 2 } else { 0 };
+            file.set_permissions(fs::Permissions::from_mode(mode | exec))?;
         }
         #[cfg(not(unix))]
-        let _ = executable;
+        let _ = (executable, like);
+        file.write_all(data).with_context(writing)?;
+        drop(file);
         fs::rename(&tmp, &dest).with_context(|| format!("writing {}", dest.display()))?;
         Ok(())
     }
@@ -440,7 +448,7 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
                         continue;
                     }
                     let exec = ps.file(path).is_some_and(|f| f.mode == "100755");
-                    writer.write(path, &data, exec)?;
+                    writer.write(path, &data, exec, path)?;
                     known.insert(path.clone(), written(path, sha)?);
                 }
                 Action::DeleteLocal { path } => {
@@ -481,7 +489,7 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
                     known.insert(renamed_to.clone(), written(renamed_to, local_sha)?);
                     known.remove(path);
                     let exec = ps.file(path).is_some_and(|f| f.mode == "100755");
-                    writer.write(path, &data, exec)?;
+                    writer.write(path, &data, exec, renamed_to)?;
                     known.insert(path.clone(), written(path, remote_sha)?);
                 }
                 _ => {}
@@ -738,7 +746,7 @@ pub fn restore(
             bail!("{path} has changes that were never synced, restoring would lose them: run `nubes sync` first to keep them as a version, or add --force to replace them");
         }
     }
-    Writer { folder, n: 0 }.write(path, data, executable)?;
+    Writer { folder, n: 0 }.write(path, data, executable, path)?;
     let _ = fs::remove_dir(folder.tmp_dir());
     Ok(())
 }
