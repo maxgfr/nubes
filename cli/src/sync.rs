@@ -143,6 +143,14 @@ fn unchanged_since_scan(root: &Path, path: &str, scanned: Option<&LocalFile>) ->
     }
 }
 
+/// Whether a folder on the way to `path` is a link here. The scan does not
+/// follow links: a file written there would be outside the folder, and look
+/// deleted at the next sync.
+fn behind_link(root: &Path, path: &str) -> bool {
+    path.match_indices('/')
+        .any(|(i, _)| root.join(&path[..i]).is_symlink())
+}
+
 struct Writer<'a> {
     folder: &'a Folder,
     n: u32,
@@ -416,6 +424,10 @@ pub fn run(folder: &Folder, pool: &mut Pool<'_>, opts: &Options) -> Result<Outco
         let mut not_here: Vec<String> = Vec::new();
         for a in &p.actions {
             match a {
+                Action::Download { path, .. } if behind_link(&folder.root, path) => {
+                    eprintln!("! {path} not written: a folder on its way is a link here, and nubes does not follow links");
+                    left.push(path.clone());
+                }
                 Action::Download { path, sha, .. } => {
                     let data = pool.get(&ps, path, sha)?;
                     if nubes_core::git_blob_sha(&data) != *sha {

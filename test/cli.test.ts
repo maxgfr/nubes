@@ -12,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   truncateSync,
   utimesSync,
   writeFileSync,
@@ -682,6 +683,20 @@ describe.skipIf(!has)("nubes CLI", () => {
     }
     await nubes(a, ["sync"]);
     expect(fake.files(repo)["a.txt"]).toBe("two");
+  });
+
+  test("a file added under a folder that is a link here is not written through it, nor deleted there", async () => {
+    const a = folder();
+    const elsewhere = folder();
+    write(a, "a.txt", "A");
+    symlinkSync(elsewhere, join(a, "photos"));
+    await nubes(a, ["init", repo]);
+    await nubes(a, ["sync"]);
+    fake.push(repo, { "photos/1.jpg": "from the phone" });
+    expect(await nubes(a, ["sync"])).toContain("photos/1.jpg");
+    await nubes(a, ["sync"]);
+    expect(readdirSync(elsewhere)).toEqual([]);
+    expect(fake.files(repo)["photos/1.jpg"]).toBe("from the phone");
   });
 
   test("restore never drops changes that were never synced, unless told to", async () => {
