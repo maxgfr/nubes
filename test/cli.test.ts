@@ -153,6 +153,18 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(existsSync(join(d, ".nubes/config.json"))).toBe(true);
   });
 
+  test("init says that a repository is public, unless the folder is encrypted", async () => {
+    const warning = /is not a private repository: anyone can read the files/;
+    expect(await nubes(folder(), ["init", repo])).not.toMatch(warning);
+    fake.setPrivate(repo, false);
+    const d = folder();
+    expect(await nubes(d, ["init", repo])).toMatch(warning);
+    expect(existsSync(join(d, ".nubes/config.json"))).toBe(true);
+    const pass = { NUBES_PASSPHRASE: "a long passphrase" };
+    const vault = ["init", `${repo}:vault`, "--encrypt"];
+    expect(await nubes(folder(), vault, "laptop", "test-token", pass)).not.toMatch(warning);
+  });
+
   test("init + sync uploads a folder in one commit; a second device gets it", async () => {
     const a = folder();
     write(a, "docs/report.txt", "v1");

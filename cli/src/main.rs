@@ -569,6 +569,10 @@ fn init_repo(
         );
     }
     let state = remote.state()?;
+    if !info.private && !state.encrypted {
+        // Yours to choose, but not without knowing (a pool refuses it).
+        eprintln!("! {repo} is not a private repository: anyone can read the files this folder sends there. Make it private on GitHub, or use an encrypted folder instead (nubes init {repo}:a-new-folder --encrypt).");
+    }
     if remote.ensure_meta(&state)? {
         println!("initialized {repo} for nubes");
     }
