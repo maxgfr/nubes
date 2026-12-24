@@ -569,7 +569,10 @@ export function startPolling(): () => void {
     // Opened offline: the login is still unknown.
     if (s && !s.login)
       void s.gh.user().then(
-        (login) => (session.value = { ...s, login }),
+        (login) => {
+          // Signed out since, maybe: the answer opens no session.
+          if (session.value === s) session.value = { ...s, login };
+        },
         () => {},
       );
   };

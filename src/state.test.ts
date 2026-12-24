@@ -773,6 +773,34 @@ describe("signing out", () => {
     expect([...db.keys()]).toEqual(["nubes-something-else"]);
   });
 
+  test("is not undone by an answer that was on its way", async () => {
+    const listeners = new Map<string, () => void>();
+    const target = {
+      visibilityState: "hidden",
+      addEventListener: (type: string, fn: () => void) => void listeners.set(type, fn),
+      removeEventListener: () => {},
+    };
+    const page = globalThis as unknown as Record<string, unknown>;
+    const { document, window } = page;
+    Object.assign(page, { document: target, window: target });
+    try {
+      // Opened offline: who is signed in is only asked once the network is back.
+      const gh = state.session.value?.gh as InstanceType<typeof GitHub>;
+      let answer = (_login: string) => {};
+      gh.user = () => new Promise((ok) => (answer = ok));
+      state.session.value = { gh, login: "" };
+      const stop = state.startPolling();
+      listeners.get("online")?.();
+      stop();
+      await state.signOut();
+      answer("octo");
+      await Bun.sleep(0);
+      expect(state.session.value).toBeNull();
+    } finally {
+      Object.assign(page, { document, window });
+    }
+  });
+
   test("says so when the device refuses to erase them", async () => {
     await state.refresh(true);
     await Bun.sleep(0);
