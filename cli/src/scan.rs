@@ -68,6 +68,16 @@ pub struct Scan {
     pub skipped: Vec<String>,
 }
 
+/// A path as nubes writes it. Only Windows separates folders with `\`:
+/// elsewhere it is a character of the name, which nubes leaves out.
+fn slashed(rel: &str) -> String {
+    if cfg!(windows) {
+        rel.replace('\\', "/")
+    } else {
+        rel.to_string()
+    }
+}
+
 pub fn scan(root: &Path, cache: &BTreeMap<String, FileState>, matcher: &Matcher) -> Result<Scan> {
     let mut files = BTreeMap::new();
     let mut skipped = Vec::new();
@@ -80,9 +90,7 @@ pub fn scan(root: &Path, cache: &BTreeMap<String, FileState>, matcher: &Matcher)
             return true;
         };
         let Some(rel) = rel.to_str() else { return true };
-        rel.is_empty()
-            || !e.file_type().is_dir()
-            || !matcher.is_dir_ignored(&rel.replace('\\', "/"))
+        rel.is_empty() || !e.file_type().is_dir() || !matcher.is_dir_ignored(&slashed(rel))
     });
     for entry in walker {
         let entry = entry?;
@@ -90,7 +98,7 @@ pub fn scan(root: &Path, cache: &BTreeMap<String, FileState>, matcher: &Matcher)
             continue;
         }
         let rel = entry.path().strip_prefix(root)?;
-        let Some(rel) = rel.to_str().map(|s| s.replace('\\', "/")) else {
+        let Some(rel) = rel.to_str().map(slashed) else {
             skipped.push(rel.to_string_lossy().into_owned());
             continue;
         };

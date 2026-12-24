@@ -699,6 +699,19 @@ describe.skipIf(!has)("nubes CLI", () => {
     expect(fake.files(repo)["photos/1.jpg"]).toBe("from the phone");
   });
 
+  test.skipIf(process.platform === "win32")(
+    "a file with a backslash in its name is left out, and the rest syncs",
+    async () => {
+      const a = folder();
+      write(a, "keep.txt", "K");
+      write(a, "24\\12 notes.txt", "N");
+      await nubes(a, ["init", repo]);
+      expect(await nubes(a, ["sync"])).toContain("24\\12 notes.txt: skipped");
+      expect(fake.files(repo)["keep.txt"]).toBe("K");
+      expect(read(a, "24\\12 notes.txt")).toBe("N");
+    },
+  );
+
   test("restore never drops changes that were never synced, unless told to", async () => {
     const a = folder();
     write(a, "x.txt", "1");
