@@ -19,7 +19,7 @@
   "dependencies": {
     "@preact/signals": "2.12.0",
     "fflate": "0.8.4",
-    "pqbox": "^1.4.2",
+    "pqbox": "^1.4.3",
     "preact": "11.3.0"
   },
   "devDependencies": {
